@@ -1,0 +1,1 @@
+{"lists":[{"id":1,"address":"https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts","comment":"StevenBlack unified hosts - ads","enabled":true,"groups":[2]},{"id":2,"address":"https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/tif.medium.txt","comment":"HaGeZi Threat Intelligence Feeds (medium)","enabled":true,"groups":[0]}]}

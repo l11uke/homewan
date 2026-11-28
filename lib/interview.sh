@@ -40,6 +40,7 @@ v_emails() {
     ((ok == 0)) && return 0
     printf 'Enter one or more email addresses, separated by commas.'; return 1
 }
+v_url() { [[ "$1" =~ ^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?/?$ ]] && return 0; printf 'Enter an address such as http://localhost or http://192.168.1.20:8080.'; return 1; }
 v_nonempty() { [[ -n "$1" ]] && valid_value "$1" && return 0; printf 'This cannot be empty or contain a single quote.'; return 1; }
 v_host()     { [[ "$1" =~ ^[A-Za-z0-9.-]+$ ]] && return 0; printf 'Enter a host name such as smtp.example.com.'; return 1; }
 v_port()     { v_int_range 1 65535 "$1"; }
@@ -510,6 +511,7 @@ Each test downloads and uploads at full speed for about 10 seconds each way: abo
     ANS[REPORT_TIME]="$UI_REPLY"
 
     phase_email
+    phase_pihole
 
     # Outdoor temperature
     ANS[LOCATION_NAME]=""; ANS[LOCATION_LAT]=""; ANS[LOCATION_LON]=""
@@ -612,6 +614,81 @@ A 535 error means the sign-in name or app password is wrong." again \
             skip) return ;;
         esac
     done
+}
+
+# REPORT_TIME plus five minutes, as HH:MM.
+_five_after() {
+    local h="${1%%:*}" m="${1##*:}" t
+    t=$(( (10#$h * 60 + 10#$m + 5) % 1440 ))
+    printf '%02d:%02d' $((t / 60)) $((t % 60))
+}
+
+# Optional weekly Pi-hole email (SPEC 8.7).
+phase_pihole() {
+    ANS[PIHOLE_NEW_DOMAIN_WEEKS]="$(prev PIHOLE_NEW_DOMAIN_WEEKS 4)"
+    if ! ui_yesno PIHOLE_REPORT "Pi-hole report" "Do you run Pi-hole version 6 on your network?
+
+homewan can send a second weekly email about it: threats blocked, each device's activity, new devices, domains a device has never contacted before, and what kinds of sites the household uses." "$(prev PIHOLE_REPORT no)"; then
+        ANS[PIHOLE_REPORT]=no; ANS[PIHOLE_URL]="$(prev PIHOLE_URL)"; ANS[PIHOLE_THREAT_LISTS]="$(prev PIHOLE_THREAT_LISTS)"
+        ANS[PIHOLE_REPORT_DAY]="$(prev PIHOLE_REPORT_DAY)"; ANS[PIHOLE_REPORT_TIME]="$(prev PIHOLE_REPORT_TIME)"
+        return
+    fi
+    ANS[PIHOLE_REPORT]=yes
+    local pw="${SECRETS[PIHOLE_PASSWORD]:-}" out
+    while true; do
+        ui_input PIHOLE_URL "Pi-hole report" "Pi-hole's web address, as this Pi reaches it. On this Pi itself that is http://localhost, plus :PORT if Pi-hole's web page uses another port (for Docker, the host port mapped to port 80)." "$(prev PIHOLE_URL http://localhost)" v_url
+        ANS[PIHOLE_URL]="${UI_REPLY%/}"
+        ui_info "Contacting Pi-hole..."
+        out="$(PIHOLE_PASSWORD="$pw" HOMEWAN_TEST="$HOMEWAN_TEST" py pihole_probe.py check "${ANS[PIHOLE_URL]}")"
+        if [[ "$out" == PASSWORD* ]]; then
+            ui_password PIHOLE_PASSWORD "Pi-hole report" "Pi-hole asks for a password. Enter its admin password, or an app password (Pi-hole: Settings > Web interface / API > Configure app password).${pw:+
+
+Leave it empty to keep the password saved last time.}"
+            if [[ -n "$UI_REPLY" ]]; then
+                valid_value "$UI_REPLY" || { ui_msg - "Password" "homewan cannot store a password containing a single quote. Create an app password without one."; continue; }
+                pw="$UI_REPLY"
+            fi
+            out="$(PIHOLE_PASSWORD="$pw" HOMEWAN_TEST="$HOMEWAN_TEST" py pihole_probe.py check "${ANS[PIHOLE_URL]}")"
+        elif [[ "$out" == OK* ]]; then
+            pw=""                                   # no password needed: forget any old one
+        fi
+        case "$out" in
+            OK*) ui_msg - "Pi-hole report" "Found Pi-hole ${out#OK }."; break ;;
+            OLD*) out="Pi-hole ${out#OLD } is too old. The report needs version 6." ;;
+        esac
+        ui_menu PIHOLE_FAIL_ACTION "Pi-hole report" "${out#FAIL }" again \
+            again "Enter the address again" \
+            off   "Turn the Pi-hole report off" \
+            keep  "Keep this address anyway"
+        case "$UI_REPLY" in
+            again) continue ;;
+            off) ANS[PIHOLE_REPORT]=no; return ;;
+            keep) break ;;
+        esac
+    done
+    SECRETS[PIHOLE_PASSWORD]="$pw"
+
+    local lines=() l items=() id on prevsel
+    prevsel="$(prev PIHOLE_THREAT_LISTS __none__)"
+    mapfile -t lines < <(PIHOLE_PASSWORD="$pw" HOMEWAN_TEST="$HOMEWAN_TEST" py pihole_probe.py lists "${ANS[PIHOLE_URL]}" | awk -F'\t' '$1 ~ /^[0-9]+$/')
+    for l in "${lines[@]}"; do
+        id="$(cut -f1 <<<"$l")"
+        if [[ "$prevsel" != __none__ ]]; then on="$(onoff "$prevsel" "$id")"
+        elif grep -qiE 'threat|malware|phish|urlhaus|security|tif' <<<"$(cut -f3 <<<"$l")"; then on=on; else on=off; fi
+        items+=("$id" "$(cut -f3 <<<"$l")$([[ "$(cut -f2 <<<"$l")" == no ]] && printf ' (disabled)')" "$on")
+    done
+    if ((${#items[@]})); then
+        ui_checklist PIHOLE_THREAT_LISTS "Pi-hole report" "Which of Pi-hole's blocklists catch security threats (malware, phishing, scams)? Blocks by these lists are reported as threats. Leave ad and tracker lists unticked." "${items[@]}"
+        ANS[PIHOLE_THREAT_LISTS]="$UI_REPLY"
+    else
+        ANS[PIHOLE_THREAT_LISTS]="$(prev PIHOLE_THREAT_LISTS)"
+    fi
+
+    ui_menu PIHOLE_REPORT_DAY "Pi-hole report" "Which day should the Pi-hole report arrive?" "$(prev PIHOLE_REPORT_DAY "${ANS[REPORT_DAY]}")" \
+        Mon Monday Tue Tuesday Wed Wednesday Thu Thursday Fri Friday Sat Saturday Sun Sunday
+    ANS[PIHOLE_REPORT_DAY]="$UI_REPLY"
+    ui_input PIHOLE_REPORT_TIME "Pi-hole report" "What time? 24-hour, in ${ANS[TZ]} time:" "$(prev PIHOLE_REPORT_TIME "$(_five_after "${ANS[REPORT_TIME]}")")" v_time
+    ANS[PIHOLE_REPORT_TIME]="$UI_REPLY"
 }
 
 phase_location() {
@@ -862,6 +939,7 @@ Features
     s+="
   Report:            ${ANS[REPORT_DAY]} ${ANS[REPORT_TIME]} ${ANS[TZ]}, to ${ANS[REPORT_TO]}
   Email via:         ${ANS[SMTP_HOST]}:${ANS[SMTP_PORT]} as ${ANS[SMTP_USER]}
+  Pi-hole report:    $( [[ ${ANS[PIHOLE_REPORT]:-no} == yes ]] && printf '%s %s, from %s, threat lists %s' "${ANS[PIHOLE_REPORT_DAY]}" "${ANS[PIHOLE_REPORT_TIME]}" "${ANS[PIHOLE_URL]}" "${ANS[PIHOLE_THREAT_LISTS]:-none}" || printf off)
   Outdoor temp:      ${ANS[LOCATION_NAME]:-off}
   Grafana:           $(list_has "${ANS[FEATURES]}" grafana && printf 'on, port %s' "${ANS[GRAFANA_PORT]}" || printf off)
   Shared database:   $(list_has "${ANS[FEATURES]}" shared && printf 'on, organisation %s, reachable from %s' "${ANS[INFLUX_ORG]}" "$( [[ ${ANS[INFLUX_BIND]} == 127.0.0.1 ]] && printf 'this Pi only' || printf 'your network')" || printf off)

@@ -68,7 +68,8 @@ run_case layout_a default "${BASE[@]}" \
     GOALS=speed,usage,apps,health,cap HAS_MIRROR=yes LAYOUT=wan_mirror \
     CAP_ENABLED=yes CAP_PERIOD=monthly CAP_RESET_DAY=15 CAP_SPLIT=no CAP_GB=500 \
     AMBIENT=yes LOCATION_SEARCH=Brisbane LOCATION_PICK=1 \
-    GRAFANA=yes SHARED_STORE=yes INFLUX_ORG=homelab
+    GRAFANA=yes SHARED_STORE=yes INFLUX_ORG=homelab \
+    PIHOLE_REPORT=yes PIHOLE_URL=http://localhost:8080/
 expect_rc 0
 expect LAYOUT wan_mirror; expect CAPTURE_IFACE eth0; expect MGMT_IFACE eth1; expect LAN_SUBNET 192.168.1.0/24
 expect MIRROR_TEST WAN; expect WAN_ENCAP none
@@ -78,6 +79,8 @@ expect SPEEDTEST_INTERVAL_HOURS 4
 expect LOCATION_NAME "Brisbane, Queensland, AU"; expect LOCATION_LAT -27.4679
 expect SMTP_HOST smtp.gmail.com; expect SMTP_FROM sender@example.com
 expect INFLUX_ORG homelab; expect INFLUX_BIND 127.0.0.1; expect TZ Australia/Brisbane
+expect PIHOLE_REPORT yes; expect PIHOLE_URL http://localhost:8080; expect PIHOLE_THREAT_LISTS 2
+expect PIHOLE_REPORT_DAY Mon; expect PIHOLE_REPORT_TIME 08:05; expect PIHOLE_NEW_DOMAIN_WEEKS 4
 expect DATA_DIR /var/lib/homewan; expect RETENTION_DAYS 90
 expect DISK_MODE all; expect DISK_MOUNTS ""
 expect DISK_EXPECTED "/media/usb=1A2B3C4D5E6F7A8B"; expect DISK_WARNINGS yes
@@ -119,6 +122,25 @@ run_case no_mirror default "${BASE[@]}" \
 expect_rc 0
 expect LAYOUT none; expect GOALS speed,health; expect CAP_ENABLED no; expect CAPTURE_IFACE ""
 expect FEATURES report,health,speedtest; expect MIRROR_TEST skipped
+expect PIHOLE_REPORT no
+
+echo "Pi-hole report: unreachable Pi-hole, then the report is turned off"
+run_case pihole_down default "${BASE[@]}" \
+    GOALS=speed,health HAS_MIRROR=no MISSING_PREREQ=continue \
+    PIHOLE_REPORT=yes PIHOLE_URL=http://pihole.invalid PIHOLE_FAIL_ACTION=off
+expect_rc 0
+expect PIHOLE_REPORT no; expect PIHOLE_URL http://pihole.invalid
+
+echo "Pi-hole report: no ticked lists, own schedule, bad address rejected"
+run_case pihole_own default "${BASE[@]}" \
+    GOALS=speed,health HAS_MIRROR=no MISSING_PREREQ=continue REPORT_TIME=23:58 \
+    PIHOLE_REPORT=yes PIHOLE_URL=http://192.168.1.20:8080 PIHOLE_THREAT_LISTS= PIHOLE_REPORT_DAY=Sun
+expect_rc 0
+expect PIHOLE_THREAT_LISTS ""; expect PIHOLE_REPORT_DAY Sun; expect PIHOLE_REPORT_TIME 00:03
+CASE=pihole_badurl
+run_case pihole_badurl default "${BASE[@]}" GOALS=speed,health HAS_MIRROR=no MISSING_PREREQ=continue \
+    PIHOLE_REPORT=yes PIHOLE_URL=localhost:8080
+[[ "$RC" != 0 ]] && ok || fail "an address without http:// was accepted"
 
 echo "Mirror sees LAN traffic but layout A was chosen: switch to B"
 run_case mismatch lan "${BASE[@]}" \
@@ -251,6 +273,8 @@ in_file "$R/systemd/homewan-speedtest.timer" "OnCalendar=\*-\*-\* 00/4:07:00"
 in_file "$R/systemd/homewan-smart.timer" "homewan-run@smart.service"
 in_file "$R/systemd/homewan-report.timer" "OnCalendar=Mon \*-\*-\* 08:00:00 Australia/Brisbane"
 in_file "$R/systemd/homewan-daily.timer" "homewan-run@daily.service"
+in_file "$R/systemd/homewan-pihole-report.timer" "OnCalendar=Mon \*-\*-\* 08:05:00 Australia/Brisbane"
+in_file "$R/systemd/homewan-pihole-report.timer" "homewan-run@pihole-report.service"
 
 echo "Rendering: no capture, selected drives, no Grafana, keep data forever"
 CASE=render_c
@@ -262,6 +286,7 @@ not_in_file "$R/compose.yml" "ntopng"; not_in_file "$R/compose.yml" "grafana"; n
 in_file "$R/telegraf.conf" 'mount_points = \["/"\]'
 [[ ! -e "$R/systemd/homewan-capture.service" && ! -e "$R/systemd/homewan-smart.timer" && ! -e "$R/systemd/homewan-daily.timer" ]] && ok || fail "unneeded units rendered"
 [[ -e "$R/systemd/homewan-report.timer" ]] && ok || fail "report timer missing"
+[[ ! -e "$R/systemd/homewan-pihole-report.timer" ]] && ok || fail "Pi-hole timer rendered with the report off"
 
 echo "Deploy against stand-ins for Docker and InfluxDB, twice"
 CASE=deploy
@@ -361,6 +386,25 @@ else
     ok; ok; ok
 fi
 
+echo "homewan run pihole-report --dry-run uses host networking, the Pi-hole and mail passwords, and the categories file"
+CASE=pihole_cmd
+if [[ $EUID -eq 0 ]]; then
+    printf "PIHOLE_PASSWORD='phpw'\n" >> "$D/etc/secrets.env"
+    printf 'domain,category\nschool.edu.au,School\n' > "$D/etc/categories.csv"
+    PATH="$ROOT/tests/stubs:$PATH" STUB_STATE="$D/state.json" STUB_LOG="$D/calls.log" HOMEWAN_ETC="$D/etc" \
+        bash "$ROOT/bin/homewan" run pihole-report --dry-run > "$D/pihole.out" 2>&1 && ok || fail "pihole-report failed: $(tail -2 "$D/pihole.out")"
+    L="$(grep '^run' "$D/calls.log" | tail -1)"
+    grep -qE -- "--network host .*-v $D/etc/categories.csv:/etc/homewan/categories.csv:ro .*PIHOLE_PASSWORD=phpw .*SMTP_PASSWORD=apppassword .*homewan/tools:local pihole-report --dry-run" <<<"$L" \
+        && ok || fail "docker run arguments wrong: ${L:0:240}"
+    grep -q "INFLUX_TOKEN" <<<"$L" && fail "pihole-report was given a database token" || ok
+    sed -i "s/^PIHOLE_REPORT=.*/PIHOLE_REPORT='no'/" "$D/etc/site.conf"
+    if PATH="$ROOT/tests/stubs:$PATH" STUB_STATE="$D/state.json" STUB_LOG="$D/calls.log" HOMEWAN_ETC="$D/etc" \
+            bash "$ROOT/bin/homewan" run pihole-report > "$D/pihole2.out" 2>&1; then fail "ran with the report off"
+    else grep -q "Pi-hole report is off" "$D/pihole2.out" && ok || fail "no message: $(cat "$D/pihole2.out")"; fi
+else
+    ok; ok; ok; ok
+fi
+
 echo "Progress filter: one line per download and build step, with durations"
 CASE=progress
 P="$(python3 -I "$ROOT/lib/py/progress.py" < "$FIX/progress/build.txt")"
@@ -384,6 +428,19 @@ elif command -v docker >/dev/null && docker image inspect homewan/tools:local >/
         -m unittest -q tests.test_report > "$WORK/report.out" 2>&1 && ok || fail "$(tail -8 "$WORK/report.out")"
 else
     printf '  note: report tests skipped (needs pandas and matplotlib, or the homewan/tools image)\n'
+    ok
+fi
+
+echo "Pi-hole report tests"
+CASE=pihole
+if python3 -c "import tldextract" 2>/dev/null; then
+    (cd "$ROOT" && python3 -m unittest -q tests.test_pihole > "$WORK/pihole.out" 2>&1) && ok || fail "$(tail -8 "$WORK/pihole.out")"
+elif command -v docker >/dev/null && docker image inspect homewan/tools:local >/dev/null 2>&1 \
+        && docker run --rm --entrypoint python homewan/tools:local -c "import tldextract" >/dev/null 2>&1; then
+    docker run --rm --entrypoint python -v "$ROOT:/src:ro" -w /src -e PYTHONDONTWRITEBYTECODE=1 homewan/tools:local \
+        -m unittest -q tests.test_pihole > "$WORK/pihole.out" 2>&1 && ok || fail "$(tail -8 "$WORK/pihole.out")"
+else
+    printf '  note: Pi-hole report tests skipped (needs tldextract, or the homewan/tools image after homewan apply --build)\n'
     ok
 fi
 

@@ -1,6 +1,6 @@
 # homewan specification
 
-Version 0.7 (draft for review), 2026-10-14
+Version 0.8 (draft for review), 2026-11-28
 
 ## 1. Purpose
 
@@ -24,6 +24,7 @@ An installer interviews the user, checks their hardware and network, and produce
 | Per-device usage | On with layout B only | Layout B wiring |
 | Usage against a data cap, with warning emails between reports | On when the plan has a cap | Traffic capture (layout A or B) and the plan's cap rules (section 7.4.1) |
 | Outdoor temperature on the report | Off | A town name or coordinates |
+| Weekly Pi-hole report (section 8.7) | Off | Pi-hole v6 on the network |
 | Grafana dashboards | Off | Nothing |
 | Shared metrics store for other apps on the Pi | Off | Nothing |
 
@@ -213,6 +214,7 @@ The repo holds code and templates only. No file in the repo holds a value specif
 | `GRAFANA_PORT` | `3000` | Default, moved when in use |
 | `REDIS_PORT` | `6380` | Default, moved when in use |
 | `SHARED_BUCKETS` | `media` | `homewan bucket add` |
+| `PIHOLE_REPORT`, `PIHOLE_URL`, `PIHOLE_THREAT_LISTS`, `PIHOLE_REPORT_DAY`, `PIHOLE_REPORT_TIME`, `PIHOLE_NEW_DOMAIN_WEEKS` | `yes`, `http://localhost:8080`, `2`, `Mon`, `08:05`, `4` | Interview (section 8.7.1); `PIHOLE_NEW_DOMAIN_WEEKS` by hand |
 
 ### 6.3 secrets.env keys
 
@@ -228,6 +230,7 @@ The repo holds code and templates only. No file in the repo holds a value specif
 | `NTOPNG_ADMIN_PASSWORD` | ntopng web login |
 | `GRAFANA_ADMIN_PASSWORD` | Grafana web login |
 | `SMTP_PASSWORD` | Typed by the user |
+| `PIHOLE_PASSWORD` | Typed by the user when Pi-hole has a password; empty otherwise |
 
 `homewan secrets` prints the web logins after asking for sudo. Tokens for shared buckets print once, when created.
 
@@ -426,6 +429,82 @@ Each event is recorded in a small state file in `DATA_DIR`, so a warning never r
 
 `homewan bucket add NAME [--retention DAYS]` creates a bucket and a write-only token, prints the token once, and adds `NAME` to `SHARED_BUCKETS`. Grafana's data source reads all buckets. `homewan bucket list` shows each bucket, who writes to it and its size.
 
+### 8.7 Pi-hole report
+
+A separate weekly email about DNS activity, read from a Pi-hole v6 server's API. Optional: off unless the user turns it on and the installer reaches Pi-hole. It covers the 7 days before it runs.
+
+#### 8.7.1 Configuration
+
+Interview, in phase 3 after the email settings:
+
+1. "Do you run Pi-hole version 6?" If yes, ask for its web address as the Pi reaches it (default `http://localhost`; for Pi-hole in Docker, the host port mapped to port 80), then check it with `lib/py/pihole_probe.py`. If Pi-hole asks for a password, ask for the admin password or an app password. Versions below 6 are refused. On failure: enter the address again, turn the report off, or keep the address anyway.
+2. "Which blocklists catch security threats?" A checklist of Pi-hole's block lists by comment (or address). On a first run, lists whose comment mentions threat, malware, phishing, URLhaus, security or TIF start ticked. Only ticked lists count as threats.
+3. Day and time, defaulting to the weekly report's day and five minutes after its time.
+
+| Key | File | Default | Purpose |
+|---|---|---|---|
+| `PIHOLE_REPORT` | site.conf | `no` | `yes`: send the Pi-hole email |
+| `PIHOLE_URL` | site.conf | empty | Pi-hole base URL as the Pi reaches it |
+| `PIHOLE_THREAT_LISTS` | site.conf | empty | Comma-separated block list IDs that count as threats |
+| `PIHOLE_REPORT_DAY`, `PIHOLE_REPORT_TIME` | site.conf | weekly report day, time + 5 min | Schedule, in `TZ` |
+| `PIHOLE_NEW_DOMAIN_WEEKS` | site.conf | `4` | Weeks of history that decide a domain is new. Not asked; edit site.conf to change. |
+| `PIHOLE_PASSWORD` | secrets.env | empty | Admin or app password; empty when Pi-hole has none |
+
+The job is `pihole-report`, run by `homewan-pihole-report.timer` through `homewan-run@pihole-report.service` (`Persistent=true`). `homewan run pihole-report --dry-run` saves the email to `DATA_DIR/state/report-preview/pihole-report.eml` without sending it or updating history. The container runs with host networking, so a Pi-hole on the same Pi is reachable at `localhost`, and gets no database token. `homewan doctor` checks that Pi-hole answers when the report is on.
+
+#### 8.7.2 Data sources
+
+| Data | Endpoint |
+|---|---|
+| Totals, this week and last | `GET /api/stats/database/summary?from&until` |
+| Last week's queries per device | `GET /api/stats/database/top_clients?from&until&count=1000` |
+| This week, per query | `GET /api/queries?from&until&length&start&cursor&disk=true`, paged 10,000 at a time, one pass |
+| Device names | The name Pi-hole attaches to each query (reverse DNS and Local DNS records), else the comment on a client entry keyed by that IP (`GET /api/clients`), else the IP address |
+| Groups | `GET /api/clients`, `GET /api/groups`. A device with no client entry is in Default. |
+| Health | `GET /api/info/version`, `GET /api/dns/blocking`, gravity size and last update from `GET /api/stats/summary` |
+| Threat list names | `GET /api/lists?type=block` |
+
+A device is a client IP address. Pi-hole in a Docker bridge network sees no MAC addresses, so the report never relies on them. A threat is a query with status `GRAVITY` or `GRAVITY_CNAME` whose `list_id` is in `PIHOLE_THREAT_LISTS`.
+
+Domains are collapsed to their registrable base domain (`ads.example.co.uk` becomes `example.co.uk`) with the Public Suffix List snapshot bundled in `tldextract`; nothing is downloaded for this. Local names, `.arpa` lookups and service records have no base domain and are left out of new domains and categories. Full domains appear in the threats and new-device tables.
+
+State lives in `DATA_DIR/state/pihole/`: `history.json` (for each of the last `PIHOLE_NEW_DOMAIN_WEEKS` runs, the devices seen and each device's base domains) and `lists/` (the category list cache). History is saved only after a successful send. A run less than 3 days after the last stored one replaces it, so sending twice in a week does not count that week as history.
+
+#### 8.7.3 Sections
+
+| # | Section | Content |
+|---|---|---|
+| 0 | Warnings | At the top: blocking not enabled; blocklists not updated in 14 days. If Pi-hole cannot be read at all, the email holds only that warning and the subject reads "Pi-hole unreachable". |
+| 1 | Health and totals | Pi-hole version, blocking state, blocklist size and update date, threat lists; queries, blocked, blocked share and devices, this week against last week |
+| 2 | Threats blocked | Total; per device (blocks, distinct domains); top 10 threat domains with the devices that asked for them. "None this week" or "No threat lists chosen" otherwise |
+| 3 | Devices | Every device that queried this week, busiest first: name, IP, groups, queries, blocked share, threat blocks, change in queries from last week |
+| 4 | New and unknown devices | Devices first seen this week (from the second run on) and devices with no name, each with its first query time, query count and top 10 domains |
+| 5 | New domains | Per device seen before, base domains it asked for this week that it did not ask for in the stored weeks: count and top 5. Reads "Building history: N of 2 weeks" until two earlier runs are stored |
+| 6 | Categories | Household queries by category with shares, including Uncategorised; per device, its top 3 categories and its uncategorised share |
+
+Subject: `homewan Pi-hole: N threats blocked`, plus `, N new devices` and `(N warnings)` when there are any.
+
+#### 8.7.4 Categories
+
+Each base domain gets one category, from the first source that names it or a parent domain:
+
+1. `/etc/homewan/categories.csv` (`domain,category`, `#` comments), written by the user and mounted read-only into the job when present.
+2. Public lists, downloaded by the job when the cached copy is over 7 days old; a failed download falls back to the cached copy. In priority order: Block List Project (Unlicense) malware, phishing, ransomware, scam, fraud, porn, gambling, piracy, torrent, crypto, drugs, Facebook, TikTok, Twitter, WhatsApp; HaGeZi native tracker lists (GPL-3.0) for Amazon, Apple, Samsung, LG webOS, Roku, Microsoft, TikTok, Xiaomi, Huawei, OPPO/Realme and Vivo, as "Device telemetry: vendor"; Block List Project smart TV, tracking and ads. The lists are downloaded at run time and never shipped with homewan.
+3. Otherwise Uncategorised.
+
+Lists are read line by line and only names this week's domains need are kept, so memory stays small. The email states that a category describes what a domain is known for, not what anyone did, and says how many lists could not be downloaded.
+
+#### 8.7.5 Out of scope
+
+1. Anomaly detection against a baseline. Revisit after several months of history.
+2. Charts. The email is tables only.
+3. Changing anything in Pi-hole. The job only reads.
+
+#### 8.7.6 To verify on a live Pi-hole
+
+1. `/api/queries` honours `disk=true`, `start` and `cursor` on Pi-hole 6.x, and `list_id` on a gravity block is the block list's ID.
+2. Time and memory to page one week of queries on a Pi 4. If too slow, read Pi-hole's FTL database read-only behind the same interface.
+
 ## 9. The homewan command
 
 | Command | Action |
@@ -437,7 +516,7 @@ Each event is recorded in a small state file in `DATA_DIR`, so a warning never r
 | `homewan report --now` | Send the report now |
 | `homewan speedtest` | Run one speedtest |
 | `homewan report [--dry-run]` | Send the weekly report now, or with `--dry-run` save it to `DATA_DIR/state/report-preview/` |
-| `homewan run JOB [--dry-run]` | Run a job now: `speedtest`, `smart`, `report`, `daily`; `--dry-run` writes or sends nothing |
+| `homewan run JOB [--dry-run]` | Run a job now: `speedtest`, `smart`, `report`, `daily`, `pihole-report`; `--dry-run` writes or sends nothing |
 | `homewan logs SERVICE` | Last 100 log lines of a container |
 | `homewan cap` | Show usage against the cap for the current period |
 | `homewan bucket add NAME [--retention DAYS]` | Create a bucket for another program and print a write-only token for it, once |

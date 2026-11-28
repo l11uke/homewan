@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Weekly Pi-hole report (homewan-013)
+
+- Optional second weekly email for homes running Pi-hole 6 (SPEC 8.7): health and totals against last week, threats blocked (by the blocklists you mark as security lists), every device with its groups and blocked share, new and unnamed devices with their top 10 domains, domains each device contacted for the first time, and categories from the Block List Project and HaGeZi native tracker lists, plus your own `/etc/homewan/categories.csv`.
+- Installer: asks for Pi-hole's address and password if it has one, checks it answers, suggests the threat lists, and schedules the email five minutes after the weekly report. New settings `PIHOLE_REPORT`, `PIHOLE_URL`, `PIHOLE_THREAT_LISTS`, `PIHOLE_REPORT_DAY`, `PIHOLE_REPORT_TIME`, `PIHOLE_NEW_DOMAIN_WEEKS`; new secret `PIHOLE_PASSWORD`. Existing installs keep the report off until `homewan reconfigure`.
+- `homewan run pihole-report [--dry-run]`; timer `homewan-pihole-report.timer`. The job runs with host networking and no database token.
+- `homewan doctor` checks that Pi-hole answers when the report is on.
+- The tools image adds `tldextract` for base domains (Public Suffix List snapshot, no download).
+
 ### Faster speedtests with capture on (homewan-012)
 
 - Linux handled each port's incoming packets on one core. With capture on, a speedtest's traffic reaches the Pi twice (its own connection and the mirrored copy), and that core saturated: a Pi 4 measured about 150 to 220 Mbps on a 740 Mbps plan. homewan now spreads packet work over every core (receive packet steering) on the capture port and the Pi's own connection. The same Pi then measured 433 Mbps.

@@ -31,7 +31,9 @@ Usage: sudo homewan COMMAND
   speedtest              run a speedtest now
   report [--dry-run]     send the weekly report now; --dry-run saves it to
                          DATA_DIR/state/report-preview instead of sending
-  run JOB [--dry-run]    run a job now: speedtest, smart, report, daily
+  run JOB [--dry-run]    run a job now: speedtest, smart, report, daily, pihole-report;
+                         "run pihole-report --dry-run" saves the Pi-hole email to
+                         DATA_DIR/state/report-preview instead of sending
   secrets                show the web logins
   logs SERVICE           last 100 log lines of influxdb, telegraf, ntopng, redis or grafana
   bucket list            list the database's buckets
@@ -66,7 +68,14 @@ run_tools() {
         report|daily)
             write_host_state
             args+=(-e "INFLUX_TOKEN_REPORT=${SECRETS[INFLUX_TOKEN_REPORT]:-}" -e "SMTP_PASSWORD=${SECRETS[SMTP_PASSWORD]:-}") ;;
-        *) die "unknown job: $job (speedtest, smart, report, daily)" ;;
+        pihole-report)
+            [[ "${CONF[PIHOLE_REPORT]:-no}" == yes ]] || die "the Pi-hole report is off; turn it on with: sudo homewan reconfigure"
+            # Host networking, so a Pi-hole on this Pi is reachable at localhost. The job needs no database.
+            args[2]=host
+            local cats="$HOMEWAN_ETC/categories.csv"
+            [[ -f "$cats" ]] && args+=(-v "$cats:/etc/homewan/categories.csv:ro")
+            args+=(-e "PIHOLE_PASSWORD=${SECRETS[PIHOLE_PASSWORD]:-}" -e "SMTP_PASSWORD=${SECRETS[SMTP_PASSWORD]:-}") ;;
+        *) die "unknown job: $job (speedtest, smart, report, daily, pihole-report)" ;;
     esac
     docker run "${args[@]}" homewan/tools:local "$job" "$@"
 }
@@ -177,6 +186,11 @@ cmd_doctor() {
     verify_text
     link_notes
     rps_check
+    if [[ "${CONF[PIHOLE_REPORT]:-no}" == yes ]]; then
+        local p; p="$(PIHOLE_PASSWORD="${SECRETS[PIHOLE_PASSWORD]:-}" py pihole_probe.py check "${CONF[PIHOLE_URL]}")"
+        if [[ "$p" == OK* ]]; then printf '  OK    Pi-hole %s answers at %s\n' "${p#OK }" "${CONF[PIHOLE_URL]}"
+        else printf '  FAIL  Pi-hole at %s: %s; fix with: sudo homewan reconfigure\n' "${CONF[PIHOLE_URL]}" "${p#* }"; VERIFY_FAILED=$((VERIFY_FAILED + 1)); fi
+    fi
     if [[ -n "${CONF[DISK_EXPECTED]:-}" ]]; then
         local e m u actual
         IFS=',' read -ra _e <<<"${CONF[DISK_EXPECTED]}"

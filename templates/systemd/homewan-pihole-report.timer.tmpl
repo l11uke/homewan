@@ -1,0 +1,10 @@
+[Unit]
+Description=homewan Pi-hole report, {{PIHOLE_REPORT_DAY}} {{PIHOLE_REPORT_TIME}} {{TZ}}
+
+[Timer]
+OnCalendar={{PIHOLE_REPORT_DAY}} *-*-* {{PIHOLE_REPORT_TIME}}:00 {{TZ}}
+Persistent=true
+Unit=homewan-run@pihole-report.service
+
+[Install]
+WantedBy=timers.target

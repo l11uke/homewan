@@ -14,7 +14,13 @@ def _daily(args):
     return daily.main(args)
 
 
-JOBS = {"speedtest": speedtest.main, "smart": smart.main, "report": _report, "daily": _daily}
+def _pihole_report(args):
+    from .pihole import report
+    return report.main(args)
+
+
+JOBS = {"speedtest": speedtest.main, "smart": smart.main, "report": _report, "daily": _daily,
+        "pihole-report": _pihole_report}
 
 
 def main():

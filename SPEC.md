@@ -463,8 +463,11 @@ The job is `pihole-report`, run by `homewan-pihole-report.timer` through `homewa
 | Groups | `GET /api/clients`, `GET /api/groups`. A device with no client entry is in Default. |
 | Health | `GET /api/info/version`, `GET /api/dns/blocking`, gravity size and last update from `GET /api/stats/summary` |
 | Threat list names | `GET /api/lists?type=block` |
+| Which lists hold a blocked domain | `GET /api/search/{domain}?N=100` |
 
-A device is a client IP address. Pi-hole in a Docker bridge network sees no MAC addresses, so the report never relies on them. A threat is a query with status `GRAVITY` or `GRAVITY_CNAME` whose `list_id` is in `PIHOLE_THREAT_LISTS`.
+A device is a client IP address. Pi-hole in a Docker bridge network sees no MAC addresses, so the report never relies on them.
+
+A threat is a query with status `GRAVITY` or `GRAVITY_CNAME` blocked by a list in `PIHOLE_THREAT_LISTS`. Pi-hole documents each query's `list_id` as the blocking list's ID, but Pi-hole 6.6 records `-3` for gravity blocks. So when `list_id` is not a known list ID, the report looks the blocked domain up with `GET /api/search/{domain}` and uses the IDs of the block lists that hold it. Lookups are remembered for 7 days in `DATA_DIR/state/pihole/listmatch.json`, and at most 5,000 domains are looked up per run; the email says how many went unchecked.
 
 Domains are collapsed to their registrable base domain (`ads.example.co.uk` becomes `example.co.uk`) with the Public Suffix List snapshot bundled in `tldextract`; nothing is downloaded for this. Local names, `.arpa` lookups and service records have no base domain and are left out of new domains and categories. Full domains appear in the threats and new-device tables.
 
@@ -489,10 +492,12 @@ Subject: `homewan Pi-hole: N threats blocked`, plus `, N new devices` and `(N wa
 Each base domain gets one category, from the first source that names it or a parent domain:
 
 1. `/etc/homewan/categories.csv` (`domain,category`, `#` comments), written by the user and mounted read-only into the job when present.
-2. Public lists, downloaded by the job when the cached copy is over 7 days old; a failed download falls back to the cached copy. In priority order: Block List Project (Unlicense) malware, phishing, ransomware, scam, fraud, porn, gambling, piracy, torrent, crypto, drugs, Facebook, TikTok, Twitter, WhatsApp; HaGeZi native tracker lists (GPL-3.0) for Amazon, Apple, Samsung, LG webOS, Roku, Microsoft, TikTok, Xiaomi, Huawei, OPPO/Realme and Vivo, as "Device telemetry: vendor"; Block List Project smart TV, tracking and ads. The lists are downloaded at run time and never shipped with homewan.
+2. Public lists, downloaded by the job when the cached copy is over 7 days old; a failed download falls back to the cached copy. In priority order: Block List Project (Unlicense) porn, gambling, piracy, torrent, crypto, drugs, Facebook, TikTok, Twitter, WhatsApp; HaGeZi native tracker lists (GPL-3.0) for Amazon, Apple, Samsung, LG webOS, Roku, Microsoft, TikTok, Xiaomi, Huawei, OPPO/Realme and Vivo, as "Device telemetry: vendor"; Block List Project smart TV, tracking and ads. The lists are downloaded at run time and never shipped with homewan.
 3. Otherwise Uncategorised.
 
-Lists are read line by line and only names this week's domains need are kept, so memory stays small. The email states that a category describes what a domain is known for, not what anyone did, and says how many lists could not be downloaded.
+Security lists (malware, phishing, scams) are deliberately not categories: threats come from the user's own Pi-hole threat lists in section 2, and a second, noisier source here contradicted it on the first live run (the Block List Project malware list, 2.6 million lines, named domains HaGeZi TIF did not block).
+
+Lists are read line by line and only names this week's domains need are kept, so memory stays small. Per-device shares are of the device's queries; local names and reverse lookups make up the remainder. The email states that a category describes what a domain is known for, not what anyone did, and says how many lists could not be downloaded.
 
 #### 8.7.5 Out of scope
 
@@ -502,8 +507,8 @@ Lists are read line by line and only names this week's domains need are kept, so
 
 #### 8.7.6 To verify on a live Pi-hole
 
-1. `/api/queries` honours `disk=true`, `start` and `cursor` on Pi-hole 6.x, and `list_id` on a gravity block is the block list's ID.
-2. Time and memory to page one week of queries on a Pi 4. If too slow, read Pi-hole's FTL database read-only behind the same interface.
+1. Done (Pi-hole 6.6, 28 Nov 2026): paging with `disk=true`, `start` and `cursor` returns the whole week; a week of about 78,000 queries took 84 seconds on a Pi 4, categories included. `list_id` on gravity blocks is `-3`, hence the search lookup above.
+2. Time taken by the first run's list searches on a busy week.
 
 ## 9. The homewan command
 

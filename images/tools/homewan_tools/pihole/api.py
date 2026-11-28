@@ -110,6 +110,11 @@ class Pihole:
     def groups(self):
         return self.call("GET", "/groups").get("groups", [])
 
+    def search(self, domain):
+        """IDs of the block lists that hold domain (exact and ABP-style matches)."""
+        r = self.call("GET", "/search/" + urllib.parse.quote(domain, safe=""), params={"N": 100})
+        return {g.get("id") for g in r.get("search", {}).get("gravity", []) if g.get("type", "block") == "block"}
+
     def queries(self, start, end, page=10000):
         """Every query between start and end (unix times), oldest pages first, from the on-disk database."""
         offset, cursor = 0, None

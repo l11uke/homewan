@@ -33,7 +33,9 @@ def q(ip, domain, status="FORWARDED", list_id=None, name="", t=None):
 QUERIES = (
     [q("10.0.0.10", "www.google.com", name="desk-pc")] * 50
     + [q("10.0.0.10", "doubleclick.net", "GRAVITY", 1, name="desk-pc")] * 5          # ad list: blocked, not a threat
-    + [q("10.0.0.10", "evil.example.ru", "GRAVITY", 2, name="desk-pc")] * 3          # threat list
+    + [q("10.0.0.10", "evil.example.ru", "GRAVITY", 2, name="desk-pc")] * 3          # threat list, by list_id
+    + [q("10.0.0.10", "bad.example.net", "GRAVITY", -3, name="desk-pc")] * 2         # list_id unknown: looked up
+    + [q("10.0.0.10", "tracker.example.com", "GRAVITY", -3, name="desk-pc")] * 2     # looked up: ad list only
     + [q("10.0.0.10", "brand-new.example.org", name="desk-pc")] * 4
     + [q("10.0.0.51", "lgtvsdp.com", name="living-tv")] * 30
     + [q("10.0.0.51", "evil.example.ru", "GRAVITY_CNAME", 2, name="living-tv")]
@@ -67,6 +69,12 @@ class FakePihole:
     def clients(self): return [{"client": "10.0.0.10", "comment": "desk-pc", "groups": [0, 2]}]
     def queries(self, start, end): return iter(self._queries)
 
+    searched = []
+
+    def search(self, domain):
+        self.searched.append(domain)
+        return {2} if domain == "bad.example.net" else {1}
+
 
 def week(end_ts, clients, domains):
     return {"end": end_ts, "clients": clients, "domains": domains}
@@ -90,19 +98,43 @@ class DomainTests(unittest.TestCase):
 
 class ScanTests(unittest.TestCase):
     def test_counts_and_threats(self):
-        w = report.scan(QUERIES, {"2"})
+        w = report.scan(QUERIES)
+        looked = []
+        unchecked = report.attribute(w, {"2"}, {"1", "2"}, lambda d: looked.append(d) or ({"2"} if d == "bad.example.net" else {"1"}))
         pc, tv, phone = w.devices["10.0.0.10"], w.devices["10.0.0.51"], w.devices["10.0.0.119"]
-        self.assertEqual((pc.queries, pc.blocked, pc.threats), (63, 8, 3))
+        self.assertEqual((pc.queries, pc.blocked, pc.threats, unchecked), (67, 12, 5, 0))
         self.assertEqual((tv.threats, phone.threats, phone.name), (1, 0, ""))
         self.assertEqual(dict(w.threat_domains["evil.example.ru"]), {"10.0.0.10": 3, "10.0.0.51": 1})
+        self.assertEqual(dict(w.threat_domains["bad.example.net"]), {"10.0.0.10": 2})
+        self.assertEqual(sorted(looked), ["bad.example.net", "tracker.example.com"])   # known list IDs need no lookup
         self.assertNotIn("in-addr.arpa", " ".join(pc.bases))
         self.assertEqual(phone.first, T - 7200)
+
+    def test_lookup_cap(self):
+        w = report.scan([q("1", f"d{i}.example.com", "GRAVITY", -3) for i in range(5)])
+        with mock.patch.object(report, "MAX_LOOKUPS", 3):
+            self.assertEqual(report.attribute(w, {"2"}, {"2"}, lambda d: {"2"}), 2)
+        self.assertEqual(w.devices["1"].threats, 3)
+
+    def test_cached_lookup(self):
+        tmp = tempfile.mkdtemp()
+        path = os.path.join(tmp, "listmatch.json")
+        fake = FakePihole(); fake.searched = []
+        look, save = report.cached_lookup(fake, path, T)
+        look("bad.example.net"); look("bad.example.net"); save()
+        self.assertEqual(fake.searched, ["bad.example.net"])
+        look, save = report.cached_lookup(fake, path, T + 3600)
+        self.assertEqual(look("bad.example.net"), ["2"])
+        self.assertEqual(fake.searched, ["bad.example.net"])            # remembered
+        look, save = report.cached_lookup(fake, path, T + 8 * 86400)
+        look("bad.example.net")
+        self.assertEqual(len(fake.searched), 2)                         # a week later: asked again
 
 
 class ReportTests(unittest.TestCase):
     def test_first_week(self):
         subject, plain, html, hist = build([])
-        self.assertEqual(subject, "homewan Pi-hole: 4 threats blocked")
+        self.assertEqual(subject, "homewan Pi-hole: 6 threats blocked")
         self.assertIn("Building history: 0 of 2 weeks", plain)
         self.assertIn("New devices start next week", plain)
         self.assertIn("(no name) at 10.0.0.119: no name", plain)       # unknown devices are shown from week one
@@ -112,20 +144,22 @@ class ReportTests(unittest.TestCase):
 
     def test_sections_with_history(self):
         subject, plain, html, hist = build(OLD)
-        self.assertEqual(subject, "homewan Pi-hole: 4 threats blocked, 1 new device")
+        self.assertEqual(subject, "homewan Pi-hole: 6 threats blocked, 1 new device")
         # threats: per device and top domains, ads list excluded
-        self.assertIn("4 queries blocked by the threat lists.", plain)
+        self.assertIn("6 queries blocked by the threat lists.", plain)
+        self.assertIn("bad.example.net | 2 | desk-pc", plain)
+        self.assertNotIn("tracker.example.com | 2", plain.split("DEVICES")[0])
         self.assertIn("evil.example.ru | 4 | desk-pc, living-tv", plain)
         self.assertNotIn("doubleclick.net | 5 | desk-pc", plain.split("DEVICES")[0])
         # devices: groups from client entries, change from last week
-        self.assertIn("desk-pc | 10.0.0.10 | Default, Ads | 63 | 12.7% | 3 | +58%", plain)
+        self.assertIn("desk-pc | 10.0.0.10 | Default, Ads | 67 | 17.9% | 5 | +68%", plain)
         self.assertIn("living-tv | 10.0.0.51 | Default | 31", plain)
         self.assertIn("(no name) | 10.0.0.119 | Default | 26 | 0.0% | 0 | new", plain)
         # new device with its top domains
         self.assertIn("(no name) at 10.0.0.119: new this week, no name", plain)
         # new domains: base domains not seen in earlier weeks; the new device is left out
         nd = plain.split("NEW DOMAINS")[1].split("CATEGORIES")[0]
-        self.assertIn("desk-pc: 2 new", nd)
+        self.assertIn("desk-pc: 4 new", nd)
         self.assertIn("example.org | 4", nd)
         self.assertIn("example.ru | 3", nd)
         self.assertNotIn("google.com", nd)
@@ -137,7 +171,7 @@ class ReportTests(unittest.TestCase):
     def test_rerun_in_same_week_does_not_count_itself(self):
         _, _, _, hist = build(OLD)
         later = NOW + timedelta(hours=2)
-        h2 = report.next_history(hist, later, report.scan(QUERIES, {"2"}), 4)
+        h2 = report.next_history(hist, later, report.scan(QUERIES), 4)
         self.assertEqual(len(h2), 3)                           # replaced this week's entry, did not add one
         self.assertEqual(report.prior_weeks(hist, later), OLD)
 
@@ -177,12 +211,12 @@ class CategoryTests(unittest.TestCase):
     def test_classify_order_subdomains_and_overrides(self):
         self.write("blp-ads", ["# comment", "doubleclick.net", "lgtvsdp.com"])
         self.write("hz-lgwebos", ["*.lgtvsdp.com"])
-        self.write("blp-malware", ["0.0.0.0 example.ru"])
+        self.write("blp-gambling", ["0.0.0.0 example.ru"])
         cats = categories.classify({"doubleclick.net", "lgtvsdp.com", "example.ru", "google.com", "mine.com"},
                                    self.cache, {"mine.com": "Family"})
         self.assertEqual(cats["doubleclick.net"], "Ads")
         self.assertEqual(cats["lgtvsdp.com"], "Device telemetry: LG webOS")   # earlier source wins
-        self.assertEqual(cats["example.ru"], "Malware and phishing")
+        self.assertEqual(cats["example.ru"], "Gambling")
         self.assertEqual(cats["google.com"], categories.UNCATEGORISED)
         self.assertEqual(cats["mine.com"], "Family")
 
@@ -222,7 +256,8 @@ class CategoryTests(unittest.TestCase):
             _, plain, _, _ = build(OLD, cache=self.cache)
         cat = plain.split("CATEGORIES")[1]
         self.assertIn("Device telemetry: LG webOS | 30", cat)
-        self.assertIn("living-tv | Device telemetry: LG webOS 96.8%", cat)
+        self.assertIn("living-tv | Device telemetry: LG webOS 96.8% | 3.2%", cat)
+        self.assertIn("Shares are of each device's queries", cat)
         self.assertIn("1 of", cat)                                # one list could not be downloaded
 
 
@@ -289,7 +324,7 @@ class MainTests(unittest.TestCase):
             self.assertEqual(report.main(["--dry-run"]), 0)
         with open(os.path.join(tmp, "report-preview", "pihole-report.eml"), "rb") as f:
             msg = email.message_from_bytes(f.read())
-        self.assertEqual(msg["Subject"], "homewan Pi-hole: 4 threats blocked")
+        self.assertEqual(msg["Subject"], "homewan Pi-hole: 6 threats blocked")
         self.assertFalse(os.path.exists(os.path.join(tmp, "pihole", "history.json")))
 
     def test_send_saves_history_and_failure_still_emails(self):

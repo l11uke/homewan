@@ -15,13 +15,10 @@ BLP = "https://blocklistproject.github.io/Lists/alt-version/{}-nl.txt"
 HAGEZI = "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/native.{}-onlydomains.txt"
 
 # (category, source id, url). Earlier rows win when a domain is on several lists,
-# so the most specific or most serious category comes first.
+# so the most specific category comes first. Security lists are left out on purpose:
+# threats come from the user's own Pi-hole threat lists (section 2 of the report),
+# and a second, noisier opinion here would contradict it.
 SOURCES = [
-    ("Malware and phishing", "blp-malware", BLP.format("malware")),
-    ("Malware and phishing", "blp-phishing", BLP.format("phishing")),
-    ("Malware and phishing", "blp-ransomware", BLP.format("ransomware")),
-    ("Scams and fraud", "blp-scam", BLP.format("scam")),
-    ("Scams and fraud", "blp-fraud", BLP.format("fraud")),
     ("Adult", "blp-porn", BLP.format("porn")),
     ("Gambling", "blp-gambling", BLP.format("gambling")),
     ("Piracy and torrents", "blp-piracy", BLP.format("piracy")),

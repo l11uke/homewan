@@ -34,6 +34,7 @@ class Device:
     domains: Counter = field(default_factory=Counter)        # full domain -> queries
     bases: Counter = field(default_factory=Counter)          # base domain -> queries
     threat_domains: Counter = field(default_factory=Counter)
+    gravity: Counter = field(default_factory=Counter)        # (domain, list_id) -> blocks by a block list
 
     @property
     def name(self):
@@ -46,9 +47,9 @@ class Week:
     threat_domains: dict                                     # domain -> Counter(ip)
 
 
-def scan(rows, threat_lists):
-    """One pass over the week's queries."""
-    devices, threats = {}, defaultdict(Counter)
+def scan(rows):
+    """One pass over the week's queries. Threats are worked out afterwards (attribute)."""
+    devices = {}
     for q in rows:
         client = q.get("client") or {}
         ip = client.get("ip") or "?"
@@ -66,11 +67,62 @@ def scan(rows, threat_lists):
         status = q.get("status") or ""
         if status in BLOCKED_STATUSES:
             d.blocked += 1
-            if status in GRAVITY_STATUSES and str(q.get("list_id")) in threat_lists:
-                d.threats += 1
-                d.threat_domains[domain] += 1
-                threats[domain][ip] += 1
-    return Week(devices, threats)
+            if status in GRAVITY_STATUSES:
+                d.gravity[(domain, q.get("list_id"))] += 1
+    return Week(devices, defaultdict(Counter))
+
+
+MAX_LOOKUPS = 5000
+
+
+def attribute(week, threat_ids, known_ids, lookup):
+    """Mark gravity blocks from threat lists. A query's list_id names the list when it is a
+    known list ID (as Pi-hole documents); otherwise (Pi-hole 6.x records -3) the blocked
+    domain is looked up in Pi-hole's list search. Returns how many domains went unchecked."""
+    cache, unchecked = {}, 0
+    for d in week.devices.values():
+        for (domain, lid), n in d.gravity.items():
+            if str(lid) in known_ids:
+                hit = str(lid) in threat_ids
+            else:
+                if domain not in cache:
+                    if len(cache) >= MAX_LOOKUPS:
+                        unchecked += 1
+                        continue
+                    cache[domain] = {str(i) for i in lookup(domain)}
+                hit = bool(cache[domain] & threat_ids)
+            if hit:
+                d.threats += n
+                d.threat_domains[domain] += n
+                week.threat_domains[domain][d.ip] += n
+    return unchecked
+
+
+def cached_lookup(ph, path, now):
+    """Pi-hole list search, remembered for a week in path (blocklists change slowly)."""
+    try:
+        with open(path) as f:
+            data = json.load(f)
+        if now - data.get("at", 0) > 7 * 86400:
+            data = {}
+    except (OSError, ValueError, TypeError):      # TypeError: no path (tests, previews without state)
+        data = {}
+    memo = data.get("domains", {})
+    state = {"at": data.get("at", now), "domains": memo, "changed": False}
+
+    def lookup(domain):
+        if domain not in memo:
+            memo[domain] = sorted(str(i) for i in ph.search(domain))
+            state["changed"] = True
+        return memo[domain]
+
+    def save():
+        if state["changed"] and path:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path + ".tmp", "w") as f:
+                json.dump({"at": state["at"], "domains": memo}, f)
+            os.replace(path + ".tmp", path)
+    return lookup, save
 
 
 # ---------- history ----------
@@ -161,7 +213,10 @@ def build(ph, s, now, history, cache_dir=None, overrides=None):
         groups_of[key] = c.get("groups") or [0]
         if c.get("comment"):
             comment_names[key] = c["comment"]
-    week = scan(ph.queries(start.timestamp(), end.timestamp()), threat_ids)
+    week = scan(ph.queries(start.timestamp(), end.timestamp()))
+    lookup, save_lookups = cached_lookup(ph, os.path.join(os.path.dirname(cache_dir), "listmatch.json") if cache_dir else None, now.timestamp())
+    unchecked = attribute(week, threat_ids, set(lists), lookup) if threat_ids else 0
+    save_lookups()
     devs = sorted(week.devices.values(), key=lambda d: -d.queries)
 
     warnings, sections, text = [], [], []
@@ -210,7 +265,8 @@ def build(ph, s, now, history, cache_dir=None, overrides=None):
              + "<p><b>Top threat domains</b></p>" + table(["Domain", "Blocks", "Asked by"], trows, ["left", "right", "left"]))
         section("Threats blocked", h,
                 plain_table(["Device", "IP", "Blocks", "Domains"], per) + ["", "  Top threat domains"] + plain_table(["Domain", "Blocks", "Asked by"], trows),
-                f"{total_threats:,} queries blocked by the threat lists.")
+                f"{total_threats:,} queries blocked by the threat lists."
+                + (f" {unchecked:,} blocked domains were not checked (over {MAX_LOOKUPS:,})." if unchecked else ""))
 
     # 3. devices
     def groups_label(ip):
@@ -288,8 +344,9 @@ def build(ph, s, now, history, cache_dir=None, overrides=None):
         c = per_dev[d.ip]
         tops = [(cat, n) for cat, n in c.most_common() if cat != categories.UNCATEGORISED][:3]
         prows.append((label(d, comment_names), "; ".join(f"{cat} {pct(n, d.queries)}" for cat, n in tops) or "-",
-                      pct(c.get(categories.UNCATEGORISED, 0), sum(c.values()))))
-    note = "What the domains are known for, from public lists. A category describes the domain, not what anyone did."
+                      pct(c.get(categories.UNCATEGORISED, 0), d.queries)))
+    note = ("What the domains are known for, from public lists. A category describes the domain, not what anyone did. "
+            "Shares are of each device's queries; local names and reverse lookups make up the rest.")
     if missing:
         note += f" {len(missing)} of {len(categories.SOURCES)} lists could not be downloaded this week."
     h = (table(["Category", "Queries", "Share"], hrows, ["left", "right", "right"])

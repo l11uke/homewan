@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Pi-hole report fixes from the first live run (homewan-014)
+
+- Threats were always 0: Pi-hole 6.6 records `list_id` -3 for every gravity block, not the list's ID. The report now asks Pi-hole which lists hold each blocked domain (`/api/search`), remembers the answers for a week, and counts a block as a threat when one of those lists is a chosen threat list.
+- Categories no longer include the Block List Project's malware, phishing, ransomware, scam and fraud lists. They flagged domains the chosen threat lists did not, contradicting the threats section, and the malware list alone is 2.6 million lines.
+- Per-device category shares now all use the device's total queries, so they add up; the email says the rest are local names and reverse lookups.
+
 ### Weekly Pi-hole report (homewan-013)
 
 - Optional second weekly email for homes running Pi-hole 6 (SPEC 8.7): health and totals against last week, threats blocked (by the blocklists you mark as security lists), every device with its groups and blocked share, new and unnamed devices with their top 10 domains, domains each device contacted for the first time, and categories from the Block List Project and HaGeZi native tracker lists, plus your own `/etc/homewan/categories.csv`.

@@ -300,6 +300,27 @@ class ApiTests(unittest.TestCase):
         self.assertTrue(all(s == "S" for m, u, s in seen[1:4]))
         self.assertEqual(seen[-1][0], "DELETE")
 
+    def test_bad_bytes_and_control_characters_are_tolerated(self):
+        class R(io.BytesIO):
+            status = 200
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+        body = b'{"queries":[{"domain":"caf\xd0.example","client":{"ip":"1","name":"tab\there"}}]}'
+        ph = api.Pihole("http://pi", opener=lambda req, t: R(body))
+        rows = list(ph.queries(0, 1, page=10))
+        self.assertEqual(rows[0]["domain"], "caf\ufffd.example")
+        self.assertEqual(rows[0]["client"]["name"], "tab\there")
+
+    def test_html_reply_names_the_address_and_broken_json_does_not(self):
+        class R(io.BytesIO):
+            status = 200
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+        with self.assertRaisesRegex(api.PiholeError, "web address"):
+            api.Pihole("http://pi", opener=lambda req, t: R(b"<html>nginx</html>")).version()
+        with self.assertRaisesRegex(api.PiholeError, "could not be read"):
+            api.Pihole("http://pi", opener=lambda req, t: R(b'{"version": ')).version()
+
     def test_needs_password(self):
         seen = []
         with self.assertRaises(api.NeedsPassword):

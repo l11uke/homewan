@@ -57,10 +57,15 @@ class Pihole:
             raise PiholeError(f"{method} {path}: HTTP {status}")
         if not raw:
             return {}
+        # Pi-hole passes some names through unchecked, so a reply can hold bytes that are
+        # not UTF-8 (seen in a week of queries on Pi-hole 6.6). Replace them rather than fail.
+        text = raw.decode("utf-8", errors="replace")
         try:
-            return json.loads(raw)
+            return json.loads(text, strict=False)
         except ValueError as e:
-            raise PiholeError(f"{path}: reply is not JSON; is {self.base} the Pi-hole web address?") from e
+            if text.lstrip()[:1] not in ("{", "["):
+                raise PiholeError(f"{path}: reply is not JSON; is {self.base} the Pi-hole web address?") from e
+            raise PiholeError(f"{path}: Pi-hole's reply could not be read ({e})") from e
 
     def __enter__(self):
         if self.password:

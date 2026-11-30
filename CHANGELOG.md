@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Pi-hole report survives odd bytes in query data (homewan-015)
+
+- The first scheduled Pi-hole report failed with "reply is not JSON": one page of a week's queries held a byte that is not valid UTF-8 (Pi-hole 6.6 passes some names through unchecked). Replies are now decoded with invalid bytes replaced, and control characters inside strings are accepted.
+- The "is this the Pi-hole web address?" hint now appears only when the reply is not JSON at all; a damaged JSON reply names the parse error instead.
+
 ### Pi-hole report fixes from the first live run (homewan-014)
 
 - Threats were always 0: Pi-hole 6.6 records `list_id` -3 for every gravity block, not the list's ID. The report now asks Pi-hole which lists hold each blocked domain (`/api/search`), remembers the answers for a week, and counts a block as a threat when one of those lists is a chosen threat list.

@@ -509,6 +509,7 @@ Lists are read line by line and only names this week's domains need are kept, so
 
 1. Done (Pi-hole 6.6, 28 Nov 2026): paging with `disk=true`, `start` and `cursor` returns the whole week; a week of about 78,000 queries took 84 seconds on a Pi 4, categories included. `list_id` on gravity blocks is `-3`, hence the search lookup above.
 2. Time taken by the first run's list searches on a busy week.
+3. Done (29 Nov 2026): a week's query pages can hold bytes that are not valid UTF-8. The client decodes replies with invalid bytes replaced and accepts control characters in strings.
 
 ## 9. The homewan command
 

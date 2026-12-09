@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Night shading on report charts (homewan-016)
+
+- Weekly report charts over time (speedtest, internet use, Pi usage, temperature, apps by 6 hours) shade 18:00 to 06:00 local time light grey. Spans are built from local dates, so daylight-saving changes stay on the hour.
+
 ### Pi-hole report survives odd bytes in query data (homewan-015)
 
 - The first scheduled Pi-hole report failed with "reply is not JSON": one page of a week's queries held a byte that is not valid UTF-8 (Pi-hole 6.6 passes some names through unchecked). Replies are now decoded with invalid bytes replaced, and control characters inside strings are accepted.

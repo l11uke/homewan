@@ -1,6 +1,6 @@
 # homewan specification
 
-Version 0.8 (draft for review), 2026-11-28
+Version 0.9 (draft for review), 2026-12-09
 
 ## 1. Purpose
 
@@ -381,7 +381,7 @@ The `tools` image installs the Ookla CLI from Ookla's signed apt repository. Eac
 
 The report is a Python package in the `tools` image (`homewan_tools.report`), run weekly by `homewan-report.timer` at `REPORT_DAY REPORT_TIME` in `TZ` (`Persistent=true`, so a report missed while the Pi was off is sent at the next boot). It covers the 7 days before it runs.
 
-Charts are PNG attachments, numbered in reading order: `1-speedtest`, `2-internet-use`, `3-pi-usage`, `4-drive-space`, `5-temperature`, `6-apps-by-6-hours`. The email body holds the summary tables and, at the top, any warnings. Volumes are in decimal gigabytes (10^9 bytes), as providers count them. Day ticks sit at local midnight.
+Charts are PNG attachments, numbered in reading order: `1-speedtest`, `2-internet-use`, `3-pi-usage`, `4-drive-space`, `5-temperature`, `6-apps-by-6-hours`. The email body holds the summary tables and, at the top, any warnings. Volumes are in decimal gigabytes (10^9 bytes), as providers count them. Day ticks sit at local midnight. Charts over time shade night, 18:00 to 06:00 local, light grey.
 
 Before the job starts, the `homewan` command writes `DATA_DIR/state/host.json`: each expected drive's status (by filesystem UUID), mounted drives that are not on the expected list, and the link speeds of both ports. The container cannot see these itself.
 

@@ -14,7 +14,7 @@ import pandas as pd
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "images", "tools"))
 
-from homewan_tools.report import cap, daily, drives, mail, weekly  # noqa: E402
+from homewan_tools.report import cap, charts, daily, drives, mail, weekly  # noqa: E402
 from homewan_tools.report.settings import Settings  # noqa: E402
 
 NOW = datetime(2026, 10, 18, 8, 0, tzinfo=timezone.utc)
@@ -201,6 +201,45 @@ class TestWeekly(Base):
         files = [p.get_filename() for p in msg.walk() if p.get_filename()]
         self.assertEqual(len(files), 6)
         self.assertEqual(msg["To"], "someone@example.com")
+
+
+class TestNightShading(unittest.TestCase):
+    def test_week_has_seven_nights_clipped_to_window(self):
+        tz = ZoneInfo("Europe/Berlin")
+        start = datetime(2026, 6, 1, 0, 0, tzinfo=tz)
+        end = start + timedelta(days=7)
+        spans = charts.night_spans(start, end, tz)
+        # Window opens mid-night (00:00 to 06:00), then seven 18:00 starts.
+        self.assertEqual(len(spans), 8)
+        self.assertEqual(spans[0], (start, start.replace(hour=6)))
+        self.assertEqual(spans[1][0], start.replace(hour=18))
+        self.assertEqual(spans[-1], (end - timedelta(hours=6), end))
+        for lo, hi in spans:
+            self.assertLess(lo, hi)
+            self.assertTrue(start <= lo and hi <= end)
+
+    def test_spans_follow_local_clock_across_dst(self):
+        tz = ZoneInfo("America/New_York")  # clocks go back 1 Nov 2026
+        start = datetime(2026, 10, 30, 12, 0, tzinfo=tz)
+        end = datetime(2026, 11, 3, 12, 0, tzinfo=tz)
+        for lo, hi in charts.night_spans(start, end, tz):
+            self.assertEqual(lo.astimezone(tz).hour, 18)
+            self.assertEqual(hi.astimezone(tz).hour, 6)
+
+    def test_window_inside_daytime_has_no_night(self):
+        tz = ZoneInfo("UTC")
+        start = datetime(2026, 3, 2, 7, 0, tzinfo=tz)
+        self.assertEqual(charts.night_spans(start, start.replace(hour=17), tz), [])
+
+    def test_weekly_charts_draw_shading(self):
+        import matplotlib.pyplot as plt
+        tz = ZoneInfo("Europe/Berlin")
+        start = datetime(2026, 6, 1, tzinfo=tz)
+        end = start + timedelta(days=7)
+        fig, ax = plt.subplots()
+        charts._night_shading(ax, start, end, tz)
+        self.assertEqual(len(ax.patches), 8)
+        plt.close(fig)
 
 
 class TestCapMath(unittest.TestCase):

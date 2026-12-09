@@ -1,8 +1,8 @@
 """Report charts, one PNG each. Ported from the previous project's weekly
-report; every chart covers the report window and marks local midnight
-(solid) and midday (dashed)."""
+report; every chart covers the report window, marks local midnight (solid) and
+midday (dashed), and shades night (18:00 to 06:00 local) light grey."""
 import os
-from datetime import timedelta
+from datetime import datetime, time, timedelta
 
 import matplotlib
 matplotlib.use("Agg")
@@ -11,6 +11,31 @@ import matplotlib.pyplot as plt  # noqa: E402
 import pandas as pd  # noqa: E402
 
 GB = 1024 ** 3
+
+
+NIGHT_START, NIGHT_END = time(18), time(6)
+NIGHT_COLOR = "#d9d9d9"
+
+
+def night_spans(start, end, tz):
+    """(from, to) pairs of local night inside start..end, built from local
+    dates so daylight-saving changes land on the right hour."""
+    spans = []
+    day = start.astimezone(tz).date() - timedelta(days=1)
+    while True:
+        dusk = datetime.combine(day, NIGHT_START, tzinfo=tz)
+        dawn = datetime.combine(day + timedelta(days=1), NIGHT_END, tzinfo=tz)
+        if dusk > end:
+            return spans
+        lo, hi = max(dusk, start), min(dawn, end)
+        if lo < hi:
+            spans.append((lo, hi))
+        day += timedelta(days=1)
+
+
+def _night_shading(ax, start, end, tz):
+    for lo, hi in night_spans(start, end, tz):
+        ax.axvspan(lo, hi, color=NIGHT_COLOR, alpha=0.45, linewidth=0, zorder=0)
 
 
 def _day_markers(ax, start, end, tz):
@@ -27,6 +52,7 @@ def _finish(fig, ax, start, end, tz, path, dates=True):
         # Ticks at local midnight, so labels line up with the solid day lines.
         ax.xaxis.set_major_locator(mdates.DayLocator(tz=tz))
         ax.xaxis.set_major_formatter(mdates.DateFormatter("%a %d", tz=tz))
+        _night_shading(ax, start, end, tz)
         _day_markers(ax, start, end, tz)
         ax.set_xlim(start, end)
         fig.autofmt_xdate()

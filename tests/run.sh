@@ -251,6 +251,12 @@ rerun_case
 expect_rc 0
 expect DNSFLOW yes; expect PIHOLE_LOG_DIR /srv/pihole/log; expect DNSFLOW_MATCH_MINUTES 45
 
+echo "Traffic by device: NTFS folder is accepted after a warning"
+run_case dnsflow_ntfs default "${BASE[@]}" GOALS=usage,health HAS_MIRROR=yes LAYOUT=wan_mirror CAP_ENABLED=no \
+    PIHOLE_REPORT=yes PIHOLE_URL=http://localhost:8080 DNSFLOW=yes DNSFLOW_DIR=/media/usb/homewan/dnsflow
+expect_rc 0
+expect DNSFLOW yes; expect DNSFLOW_DIR /media/usb/homewan/dnsflow
+
 echo "Traffic by device: Pi-hole's log is inside its container, left off for later"
 FIX_OVERRIDE=pihole-unmounted run_case dnsflow_unmounted default "${BASE[@]}" GOALS=usage,health HAS_MIRROR=yes LAYOUT=wan_mirror \
     CAP_ENABLED=no PIHOLE_REPORT=yes PIHOLE_URL=http://localhost:8080 DNSFLOW=yes PIHOLE_LOG_ACTION=later

@@ -542,7 +542,7 @@ Interview, in phase 4 after the retention question, when requirements 1 and 2 ho
 
 1. Explain the feature, its accuracy, and that it adds a capture container and an hourly job.
 2. Find Pi-hole's log folder: the host source of the `/var/log/pihole` mount of a running container whose image is `pihole/pihole`, else `/var/log/pihole`. Check with `lib/py/pihole_logdir.py` that `pihole.log` there holds `reply` lines with IPv4 addresses and changed within the last hour. If the container has no such mount, show the Compose line that adds one and offer to leave the feature off until then.
-3. Ask where to keep flow files and the database, default `DATA_DIR/dnsflow`. The same filesystems are refused as for `DATA_DIR` (section 7.6), and `homewan.service` waits for its mount too.
+3. Ask where to keep flow files and the database, default `DATA_DIR/dnsflow`. On a filesystem refused for `DATA_DIR` (section 7.6), such as NTFS, the installer warns and accepts the folder when the user confirms: the data is short-term and rebuilds itself. `homewan.service` waits for its mount too.
 4. Ask how many days of detail to keep, default 30, with an estimate of about 50 MB a day (to be confirmed, section 8.8.8).
 
 | Key | File | Default | Purpose |

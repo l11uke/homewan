@@ -841,13 +841,17 @@ Then recreate Pi-hole (docker compose up -d in its folder) and run: sudo homewan
 
     while true; do
         ui_input DNSFLOW_DIR "Traffic by device" "Folder for flow records and the matching database (homewan creates it). A drive formatted ext4 is best; a busy household writes about 50 MB a day." "$(prev DNSFLOW_DIR "${ANS[DATA_DIR]}/dnsflow")" v_abspath
-        fs_ok "$UI_REPLY" && break
-        ui_msg - "Traffic by device" "homewan cannot keep data on $FS_WHY. Choose a folder on another drive."
+        dir="$UI_REPLY"
+        fs_ok "$dir" && break
+        # Flow records and matches rebuild themselves, so a weak filesystem is a warning here, never a refusal.
+        ui_yesno DNSFLOW_FS_WARN "Traffic by device" "Warning: $FS_WHY.
+
+This folder holds only short-term flow records and matches, which rebuild themselves, so losing it costs little. Use it anyway?" yes && break
         # PREV is read by prev() in config.sh.
         # shellcheck disable=SC2034
-        PREV[DNSFLOW_DIR]=""
+        PREV[DNSFLOW_DIR]="$dir"
     done
-    ANS[DNSFLOW_DIR]="$UI_REPLY"
+    ANS[DNSFLOW_DIR]="$dir"
 
     local d items=()
     for d in 7 14 30 60 90; do items+=("$d" "$d days: about $(gb1 $((d * 50))) GB"); done

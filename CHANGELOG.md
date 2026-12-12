@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Traffic by device: NTFS folder allowed after a warning (homewan-019)
+
+- The installer refused an NTFS drive for `DNSFLOW_DIR`. It now warns and accepts the folder on confirmation: flow records and matches are short-term and rebuild themselves. The main data folder rule is unchanged.
+
 ### Traffic by device, part 1: flow capture and settings (homewan-018)
 
 - New setting group "Traffic by device from DNS" (SPEC 8.8): `DNSFLOW`, `PIHOLE_LOG_DIR`, `DNSFLOW_DIR`, `DNSFLOW_RETENTION_DAYS`, `DNSFLOW_MATCH_MINUTES`, `DNSFLOW_STICKY_HOURS`; new secret `INFLUX_TOKEN_DNSFLOW`. Existing installs keep it off until `homewan reconfigure`.

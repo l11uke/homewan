@@ -19,8 +19,13 @@ def _pihole_report(args):
     return report.main(args)
 
 
+def _dnsflow(args):
+    from .dnsflow import job
+    return job.main(args)
+
+
 JOBS = {"speedtest": speedtest.main, "smart": smart.main, "report": _report, "daily": _daily,
-        "pihole-report": _pihole_report}
+        "pihole-report": _pihole_report, "dnsflow": _dnsflow}
 
 
 def main():

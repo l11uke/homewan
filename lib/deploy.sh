@@ -81,6 +81,7 @@ render_all() {
     if [[ -n "${CONF[SMART_DEVICES]:-}" ]]; then render systemd/homewan-smart.timer.tmpl systemd/homewan-smart.timer || return 1; fi
     render systemd/homewan-report.timer.tmpl systemd/homewan-report.timer || return 1
     if [[ "${CONF[PIHOLE_REPORT]:-no}" == yes ]]; then render systemd/homewan-pihole-report.timer.tmpl systemd/homewan-pihole-report.timer || return 1; fi
+    if dnsflow_on; then render systemd/homewan-dnsflow.timer.tmpl systemd/homewan-dnsflow.timer || return 1; fi
     if grep -q "^FEAT_DAILY='yes'" "$DERIVED_ENV"; then render systemd/homewan-daily.timer.tmpl systemd/homewan-daily.timer || return 1; fi
     chmod -R go-w "$RENDERED"
 }

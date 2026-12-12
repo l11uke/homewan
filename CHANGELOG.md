@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Traffic by device, part 2: the hourly matching job (homewan-024)
+
+- New `dnsflow` job (`homewan run dnsflow [--dry-run]`), run hourly at 7 minutes past by `homewan-dnsflow.timer` (SPEC 8.8.4). Each run reads new lines from Pi-hole's log (following its daily rotation), imports finished flow files with nfdump, finds the WAN address per hour (including a PPPoE address change), joins flow records into connections, and credits each new connection to the device that looked up its address: attributed, probable or unattributed. It counts DNS lookups sent to resolvers other than Pi-hole's own, writes hourly `device_traffic` and `dns_outside` points to InfluxDB, and prunes data older than `DNSFLOW_RETENTION_DAYS`.
+- Detail lives in `DNSFLOW_DIR/dnsflow.sqlite`; each run's result in `DNSFLOW_DIR/last-run.json`, which `homewan doctor` checks.
+- The tools image adds Debian's `nfdump` package. Rebuild with `sudo homewan apply --build`.
+- Replaying the three-day trial through the job: 72.9% of bytes attributed, 16.6% probable, 10.5% unattributed.
+
 ### Step times (homewan-023)
 
 - Set-up (`install.sh`, `homewan apply`, `homewan reconfigure`) prints each step's start time and, from the second run on, its expected duration from the last run, plus an expected total. Times are kept in `/var/log/homewan/step-times.tsv`.

@@ -444,6 +444,8 @@ python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); sys.exit(0 if len(s
 in_file "$D/etc/rendered/compose.yml" "homewan/flows:local"
 grep -q "flows is running" "$D/out3" && ok || fail "verify did not check the flows container: $(grep -i flow "$D/out3" | head -3)"
 grep -q "flow file" "$D/out3" && ok || fail "verify did not look for flow files"
+in_file "$D/systemd/homewan-dnsflow.timer" "OnCalendar=\*-\*-\* \*:07:00"
+in_file "$D/systemd/homewan-dnsflow.timer" "homewan-run@dnsflow.service"
 
 echo "homewan bucket add, against the stand-ins"
 CASE=bucket
@@ -526,6 +528,25 @@ else
     ok; ok; ok; ok
 fi
 
+echo "homewan run dnsflow uses host networking, the two folders, the dnsflow token and the Pi-hole password"
+CASE=dnsflow_cmd
+if [[ $EUID -eq 0 ]]; then
+    sed -i "s/^PIHOLE_REPORT=.*/PIHOLE_REPORT='yes'/" "$D/etc/site.conf"
+    PATH="$ROOT/tests/stubs:$PATH" STUB_STATE="$D/state.json" STUB_LOG="$D/calls.log" HOMEWAN_ETC="$D/etc" \
+        bash "$ROOT/bin/homewan" run dnsflow --dry-run > "$D/dnsflow.out" 2>&1 && ok || fail "dnsflow failed: $(tail -2 "$D/dnsflow.out")"
+    L="$(grep '^run' "$D/calls.log" | tail -1)"
+    grep -qE -- "--network host .*-v $D/pihole-log:/pihole-log:ro -v $D/flowdata:/dnsflow -e PIHOLE_LOG_DIR=/pihole-log -e DNSFLOW_DIR=/dnsflow -e INFLUX_URL=http://127.0.0.1:8086 -e INFLUX_TOKEN_DNSFLOW=tok[0-9]+ -e PIHOLE_PASSWORD=phpw .*homewan/tools:local dnsflow --dry-run" <<<"$L" \
+        && ok || fail "docker run arguments wrong: ${L:0:300}"
+    grep -qE "INFLUX_TOKEN_(REPORT|SPEEDTEST)" <<<"$L" && fail "dnsflow was given another job's token" || ok
+    sed -i "s/^DNSFLOW=.*/DNSFLOW='no'/" "$D/etc/site.conf"
+    if PATH="$ROOT/tests/stubs:$PATH" STUB_STATE="$D/state.json" STUB_LOG="$D/calls.log" HOMEWAN_ETC="$D/etc" \
+            bash "$ROOT/bin/homewan" run dnsflow > "$D/dnsflow2.out" 2>&1; then fail "ran with the feature off"
+    else grep -q "traffic by device is off" "$D/dnsflow2.out" && ok || fail "no message: $(cat "$D/dnsflow2.out")"; fi
+    sed -i "s/^DNSFLOW=.*/DNSFLOW='yes'/" "$D/etc/site.conf"
+else
+    ok; ok; ok; ok
+fi
+
 echo "Progress filter: one line per download and build step, with durations"
 CASE=progress
 P="$(python3 -I "$ROOT/lib/py/progress.py" < "$FIX/progress/build.txt")"
@@ -564,6 +585,10 @@ else
     note 'Pi-hole report tests skipped (needs tldextract, or the homewan/tools image after homewan apply --build)'
     ok
 fi
+
+echo "Traffic matching job tests"
+CASE=dnsflow_py
+(cd "$ROOT" && python3 -m unittest -q tests.test_dnsflow > "$WORK/dnsflow.out" 2>&1) && ok || fail "$(tail -8 "$WORK/dnsflow.out")"
 
 echo "Mirror classifier"
 CASE=classifier

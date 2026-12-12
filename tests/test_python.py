@@ -13,6 +13,7 @@ FIX = os.path.join(ROOT, "tests", "fixtures", "tools")
 from homewan_tools import influx, smart, speedtest  # noqa: E402
 import render  # noqa: E402
 import pihole_logdir  # noqa: E402
+import dnsflow_state  # noqa: E402
 
 
 class TestInfluxLine(unittest.TestCase):
@@ -114,3 +115,18 @@ class TestPiholeLogdir(unittest.TestCase):
                 self.assertTrue(pihole_logdir.check(d).startswith("STALE "))
         finally:
             pihole_logdir.TEST = old
+
+
+class TestDnsflowState(unittest.TestCase):
+    def test_summary(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "last-run.json")
+            self.assertEqual(dnsflow_state.summary(p), "NONE")
+            with open(p, "w") as f:
+                json.dump({"ok": True, "ts": 1000, "flow_files": 12, "new_connections": 900, "seconds": 4.2}, f)
+            self.assertEqual(dnsflow_state.summary(p, now=1000 + 600),
+                             "OK last run 10 min ago: 12 flow files, 900 new connections, 4.2s")
+            self.assertTrue(dnsflow_state.summary(p, now=1000 + 3 * 3600).startswith("FAIL last run was 180 min ago"))
+            with open(p, "w") as f:
+                json.dump({"ok": False, "ts": 1000, "error": "no pihole.log"}, f)
+            self.assertEqual(dnsflow_state.summary(p, now=1060), "FAIL last run 1 min ago failed: no pihole.log")

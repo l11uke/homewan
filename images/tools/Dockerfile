@@ -1,11 +1,11 @@
-# homewan tools: speedtest, drive health and (later) the weekly report.
+# homewan tools: speedtest, drive health, the reports and the dnsflow job.
 FROM python:3.13-slim-trixie
 
 # Ookla's official speedtest CLI from Ookla's signed apt repository,
-# and smartmontools for drive health.
+# smartmontools for drive health, and nfdump to read flow files (dnsflow).
 RUN set -eux; \
     apt-get update; \
-    apt-get install -y --no-install-recommends ca-certificates curl gnupg smartmontools; \
+    apt-get install -y --no-install-recommends ca-certificates curl gnupg smartmontools nfdump; \
     curl -fsSL https://packagecloud.io/ookla/speedtest-cli/gpgkey | gpg --dearmor -o /usr/share/keyrings/ookla.gpg; \
     echo "deb [signed-by=/usr/share/keyrings/ookla.gpg] https://packagecloud.io/ookla/speedtest-cli/debian/ trixie main" > /etc/apt/sources.list.d/ookla.list; \
     apt-get update; \

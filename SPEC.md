@@ -579,15 +579,17 @@ nfpcapd names the file it writes on shutdown with a 1970 date. Every step reads 
 
 1. **Reads new DNS lines** from `pihole.log` and `pihole.log.1` (plain or `.gz`), from the stored position onwards. Log lines carry no year: the job takes the current year and steps back one for December lines read in January. It stores query lines (time, client, name, type) and reply chains: a `reply NAME is <CNAME>` line and the reply lines that follow it in the same second belong to the name the client asked for, so a CDN address maps back to the name the device used.
 2. **Imports finished flow files** it has not imported yet (by path and size), decoded with `nfdump -q -N`. `nfcapd.current.*` is skipped.
-3. **Finds the WAN address** for each hour: the address present in the most flows. PPPoE addresses change; one home's changed during the trial. The other end of each flow is the remote address.
-4. **Joins flow records into connections**: same protocol, remote address, remote port and WAN port, with gaps of 120 seconds or less. A connection keeps the match made at its start.
+3. **Finds the WAN address** for each hour, starting from the addresses already found for that hour or the hour before. Every flow has the WAN address at one end, so it is the public address with the most distinct peers. When at least 5% of the hour's flows (and 50 or more) have no end in the set, the busiest address among them joins it: that is the old or new address after a PPPoE change. Home LAN, loopback, link-local and multicast addresses never count; carrier-grade NAT addresses can. The other end of each flow is the remote address; flows with no WAN end are skipped and counted.
+4. **Joins flow records into connections**: same protocol, remote address, remote port and WAN port, starting no more than 120 seconds after the connection's last record ended. A connection keeps the match made at its start, across runs. Flows on port 53 or 853 are DNS, not use by a device, and are left out of connections.
 5. **Matches each new connection** at its start time:
-   1. Names whose answers held the remote address within `DNSFLOW_MATCH_MINUTES` before the start (plus 5 seconds), and the clients that asked for any of those names in the same span. One client: attributed. Several: probable, credited to the client that asked most recently.
+   1. Names whose answers held the remote address within `DNSFLOW_MATCH_MINUTES` before the start (plus 5 seconds), and the clients that asked for any of those names in the same span. One client: attributed. Several: probable, credited to the client that asked most recently. The domain recorded is the base domain of the name that client asked for.
    2. No answer in that span: the latest answer within `DNSFLOW_STICKY_HOURS`, and the clients that asked for that name in that span. One client: attributed. Several: probable.
    3. Otherwise unattributed.
-6. **Counts DNS sent outside Pi-hole**: flows to port 53 or 853 on any resolver other than Pi-hole's upstreams (read from Pi-hole's API), and to port 443 on a short list in code of public resolvers' DNS-over-HTTPS addresses. Each WAN-to-resolver flow counts as one lookup, per resolver per hour.
+6. **Counts DNS sent outside Pi-hole**: flows to port 53 or 853 on any resolver other than Pi-hole's upstreams (read from Pi-hole's API, `GET /api/config/dns/upstreams`), and to port 443 on a short list in code of public resolvers' DNS-over-HTTPS addresses. Each WAN-to-resolver flow counts as one lookup, per resolver per hour. When Pi-hole cannot be read, the run matches traffic as usual, skips this count and records a warning. DNS-over-HTTPS bytes also stay in the usage figures.
 7. **Writes** to InfluxDB `network`: measurement `device_traffic`, tags `device` (client IP) and `tier` (`attributed`, `probable`, `unattributed`), field `bytes`, per hour; measurement `dns_outside`, tag `resolver`, field `lookups`, per hour. Domain detail stays in SQLite only, which keeps InfluxDB's series count small.
 8. **Prunes** database rows and flow files older than `DNSFLOW_RETENTION_DAYS`.
+
+Each run writes `DNSFLOW_DIR/last-run.json`: time, duration, counts, warnings, or the error. `--dry-run` works on a copy of the database and writes nothing. The database has numbered schema migrations and refuses a newer schema.
 
 `homewan doctor` checks, with `DNSFLOW=yes`: the flows container is running, the newest flow file is under 10 minutes old, the last `dnsflow` run succeeded, and `PIHOLE_LOG_DIR/pihole.log` is readable and recent.
 
@@ -623,7 +625,8 @@ Devices are named as in section 8.7.2. Volumes use decimal gigabytes, as in the 
 1. nfpcapd in the `flows` container records the same flows as the host-installed trial.
 2. Capture completeness: daily flow bytes within 5% of ntopng's WAN total for the same day.
 3. A busy hour's `dnsflow` run finishes in under 5 minutes on a Pi 4.
-4. Flow file and database size per day, for the interview's size estimate.
+4. Flow file and database size per day, for the interview's size estimate. Trial data (3 days, 1.25 million flows) made a 68 MB database, about 23 MB a day; flow files still to measure.
+6. Trial data replayed through the job: 72.9% attributed, 16.6% probable, 10.5% unattributed, in 19 seconds on a 2-core x86 workspace.
 5. Reading across Pi-hole's daily log rotation loses and repeats no lines.
 
 ## 9. The homewan command

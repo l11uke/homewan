@@ -1,0 +1,10 @@
+[Unit]
+Description=homewan: match traffic to devices from DNS, hourly
+
+[Timer]
+OnCalendar=*-*-* *:07:00
+Persistent=true
+Unit=homewan-run@dnsflow.service
+
+[Install]
+WantedBy=timers.target

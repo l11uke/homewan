@@ -1,0 +1,4 @@
+[{"Name": "/influxdb-old", "Config": {"Image": "influxdb:2.7"}, "Mounts": []},
+ {"Name": "/pihole", "Config": {"Image": "pihole/pihole:latest"},
+  "Mounts": [{"Type": "bind", "Source": "/srv/pihole/etc", "Destination": "/etc/pihole"},
+             {"Type": "bind", "Source": "/srv/pihole/log", "Destination": "/var/log/pihole"}]}]

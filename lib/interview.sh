@@ -762,8 +762,98 @@ An SSD or hard drive formatted ext4 lasts longest. The SD card works; constant s
 The weekly report needs 7 days; data cap tracking needs one full period (up to 31 days)." "$(prev RETENTION_DAYS 90)" "${ritems[@]}"
     ANS[RETENTION_DAYS]="$UI_REPLY"
 
+    phase_dnsflow
     phase_drives
 
+}
+
+# ---------- traffic by device from DNS (SPEC 8.8) ----------
+
+# fs_ok DIR -> 0 when the filesystem holding DIR may hold homewan data
+fs_ok() {
+    local dir="$1" l target fstype src size avail ok why best="" best_ok=yes
+    for l in "${FS_LINES[@]}"; do
+        IFS=$'\t' read -r target fstype src size avail ok why <<<"$l"
+        if [[ "$dir" == "$target" || "$dir" == "${target%/}/"* ]] && (( ${#target} > ${#best} )); then
+            best="$target"; best_ok="$ok"; FS_WHY="$target ($fstype): $why"
+        fi
+    done
+    [[ "$best_ok" == yes ]]
+}
+
+phase_dnsflow() {
+    # Not asked: kept from site.conf, else the defaults.
+    ANS[DNSFLOW_MATCH_MINUTES]="$(prev DNSFLOW_MATCH_MINUTES 60)"
+    ANS[DNSFLOW_STICKY_HOURS]="$(prev DNSFLOW_STICKY_HOURS 24)"
+    ANS[DNSFLOW]=no
+    ANS[PIHOLE_LOG_DIR]="$(prev PIHOLE_LOG_DIR)"
+    ANS[DNSFLOW_DIR]="$(prev DNSFLOW_DIR)"
+    ANS[DNSFLOW_RETENTION_DAYS]="$(prev DNSFLOW_RETENTION_DAYS)"
+    [[ "${ANS[LAYOUT]}" == wan_mirror && "${ANS[PIHOLE_REPORT]:-no}" == yes ]] || return 0
+
+    ui_yesno DNSFLOW "Traffic by device" "With the mirror between modem and router, homewan sees all your internet traffic but not which device sent it: the router hides every device behind one address.
+
+Pi-hole knows which device looked up each address. homewan can match the two and add two sections to the Pi-hole report: internet use by device, and DNS lookups that went around Pi-hole.
+
+In a trial this matched about three quarters of the traffic to one device. It needs Pi-hole on this Pi, and adds a small capture container and an hourly job." "$(prev DNSFLOW no)" || return 0
+
+    local inspect found def dir out
+    # The inner bash expands $ids, not this one.
+    # shellcheck disable=SC2016
+    inspect="$(probe pihole-inspect bash -c 'ids=$(docker ps -q); [ -n "$ids" ] && docker inspect $ids')"
+    found="$(printf '%s' "$inspect" | HOMEWAN_TEST="$HOMEWAN_TEST" py pihole_logdir.py find)"
+    def="$(prev PIHOLE_LOG_DIR /var/log/pihole)"
+    case "$found" in
+        mounted*|native*) [[ -z "$(prev PIHOLE_LOG_DIR)" ]] && def="${found#* }" ;;
+        unmounted*)
+            ui_menu PIHOLE_LOG_ACTION "Traffic by device" "Pi-hole runs in the Docker container ${found#* }, but its log folder (/var/log/pihole) is inside the container, so homewan cannot read it, and the log is lost whenever the container is recreated.
+
+Add this line under volumes: in Pi-hole's Compose file, next to its /etc/pihole line:
+
+      - ./var-log-pihole:/var/log/pihole
+
+Then recreate Pi-hole (docker compose up -d in its folder) and run: sudo homewan reconfigure" later \
+                later  "Leave traffic by device off for now" \
+                folder "Pi-hole's log is in a host folder; enter it"
+            [[ "$UI_REPLY" == later ]] && return 0 ;;
+    esac
+
+    while true; do
+        ui_input PIHOLE_LOG_DIR "Traffic by device" "Folder on this Pi that holds Pi-hole's pihole.log:" "$def" v_abspath
+        dir="$UI_REPLY"
+        out="$(HOMEWAN_TEST="$HOMEWAN_TEST" HOMEWAN_FIXTURES="$HOMEWAN_FIXTURES" py pihole_logdir.py check "$dir")"
+        case "$out" in
+            OK*) break ;;
+            STALE*) out="pihole.log in $dir has not changed for ${out#STALE } minutes. Is Pi-hole running, and is this its current log folder?" ;;
+            *) out="${out#FAIL }" ;;
+        esac
+        ui_menu PIHOLE_LOG_FAIL "Traffic by device" "$out" again \
+            again "Enter the folder again" \
+            off   "Leave traffic by device off for now" \
+            keep  "Use this folder anyway"
+        case "$UI_REPLY" in
+            again) def="$dir"; continue ;;
+            off) return 0 ;;
+            keep) break ;;
+        esac
+    done
+    ANS[PIHOLE_LOG_DIR]="$dir"
+
+    while true; do
+        ui_input DNSFLOW_DIR "Traffic by device" "Folder for flow records and the matching database (homewan creates it). A drive formatted ext4 is best; a busy household writes about 50 MB a day." "$(prev DNSFLOW_DIR "${ANS[DATA_DIR]}/dnsflow")" v_abspath
+        fs_ok "$UI_REPLY" && break
+        ui_msg - "Traffic by device" "homewan cannot keep data on $FS_WHY. Choose a folder on another drive."
+        # PREV is read by prev() in config.sh.
+        # shellcheck disable=SC2034
+        PREV[DNSFLOW_DIR]=""
+    done
+    ANS[DNSFLOW_DIR]="$UI_REPLY"
+
+    local d items=()
+    for d in 7 14 30 60 90; do items+=("$d" "$d days: about $(gb1 $((d * 50))) GB"); done
+    ui_menu DNSFLOW_RETENTION_DAYS "Traffic by device" "How many days of flow records and matches should homewan keep? The Pi-hole report needs 7." "$(prev DNSFLOW_RETENTION_DAYS 30)" "${items[@]}"
+    ANS[DNSFLOW_RETENTION_DAYS]="$UI_REPLY"
+    ANS[DNSFLOW]=yes
 }
 
 # ---------- drives: discovery, monitoring, missing-drive warnings, SMART ----------
@@ -940,6 +1030,7 @@ Features
   Report:            ${ANS[REPORT_DAY]} ${ANS[REPORT_TIME]} ${ANS[TZ]}, to ${ANS[REPORT_TO]}
   Email via:         ${ANS[SMTP_HOST]}:${ANS[SMTP_PORT]} as ${ANS[SMTP_USER]}
   Pi-hole report:    $( [[ ${ANS[PIHOLE_REPORT]:-no} == yes ]] && printf '%s %s, from %s, threat lists %s' "${ANS[PIHOLE_REPORT_DAY]}" "${ANS[PIHOLE_REPORT_TIME]}" "${ANS[PIHOLE_URL]}" "${ANS[PIHOLE_THREAT_LISTS]:-none}" || printf off)
+  Traffic by device: $( [[ ${ANS[DNSFLOW]:-no} == yes ]] && printf 'on, Pi-hole log in %s, data in %s for %s days' "${ANS[PIHOLE_LOG_DIR]}" "${ANS[DNSFLOW_DIR]}" "${ANS[DNSFLOW_RETENTION_DAYS]}" || printf off)
   Outdoor temp:      ${ANS[LOCATION_NAME]:-off}
   Grafana:           $(list_has "${ANS[FEATURES]}" grafana && printf 'on, port %s' "${ANS[GRAFANA_PORT]}" || printf off)
   Shared database:   $(list_has "${ANS[FEATURES]}" shared && printf 'on, organisation %s, reachable from %s' "${ANS[INFLUX_ORG]}" "$( [[ ${ANS[INFLUX_BIND]} == 127.0.0.1 ]] && printf 'this Pi only' || printf 'your network')" || printf off)

@@ -20,6 +20,8 @@ conf_load() {
     cfg_read "$SECRETS_ENV" SECRETS
 }
 feature() { list_has "${CONF[FEATURES]:-}" "$1"; }
+# Traffic by device from DNS (SPEC 8.8): layout A with capture on, and switched on.
+dnsflow_on() { [[ "${CONF[DNSFLOW]:-no}" == yes && "${CONF[LAYOUT]:-}" == wan_mirror ]] && feature capture; }
 
 hw_compose() {
     docker compose -p homewan -f "$RENDERED/compose.yml" --env-file "$SECRETS_ENV" "$@"
@@ -39,6 +41,8 @@ derive_values() {
     # Containers on a removable drive must not start before the drive is
     # mounted, so homewan.service (RequiresMountsFor) starts them instead.
     [[ "$(mount_of "${CONF[DATA_DIR]}")" != / ]] && restart=no
+    if dnsflow_on && [[ "$(mount_of "${CONF[DNSFLOW_DIR]}")" != / ]]; then restart=no; fi
+    local filter=ip; [[ "${CONF[WAN_ENCAP]:-none}" == pppoe ]] && filter="pppoes and ip"
     local retention=""; [[ "${CONF[RETENTION_DAYS]:-0}" != 0 ]] && retention="${CONF[RETENTION_DAYS]}d"
     IFS=',' read -ra _m <<<"${CONF[DISK_MOUNTS]:-/}"
     for m in "${_m[@]}"; do [[ -n "$m" ]] && mounts+=("\"$m\""); done
@@ -51,6 +55,7 @@ derive_values() {
         printf "FEAT_CAPTURE='%s'\n" "$(feature capture && echo yes || echo no)"
         printf "FEAT_GRAFANA='%s'\n" "$(feature grafana && echo yes || echo no)"
         printf "FEAT_SPEEDTEST='%s'\n" "$(feature speedtest && echo yes || echo no)"
+        printf "FEAT_DNSFLOW='%s'\nFLOWS_FILTER='%s'\n" "$(dnsflow_on && echo yes || echo no)" "$filter"
         printf "FEAT_SMART='%s'\n" "$([[ -n "${CONF[SMART_DEVICES]:-}" ]] && echo yes || echo no)"
         printf "DISK_ALL='%s'\n" "$([[ "${CONF[DISK_MODE]:-all}" == all ]] && echo yes || echo no)"
         printf "TELEGRAF_MOUNTS='%s'\n" "$(join , "${mounts[@]}" | sed 's/,/, /g')"
@@ -93,6 +98,7 @@ make_dirs() {
     local d="${CONF[DATA_DIR]}"
     mkdir -p "$d"/influxdb/data "$d"/influxdb/config "$d"/state "$HOMEWAN_LOG_DIR"
     if feature capture; then mkdir -p "$d"/ntopng "$d"/redis; fi
+    if dnsflow_on; then mkdir -p "${CONF[DNSFLOW_DIR]}"/flows; fi
     if feature grafana; then mkdir -p "$d"/grafana; chown 472:0 "$d"/grafana 2>/dev/null || log "could not hand $d/grafana to the Grafana user (uid 472)"; fi
     ln -sfn "$HOMEWAN_ROOT/bin/homewan" "${HOMEWAN_BIN_LINK:-/usr/local/bin/homewan}"
 }
@@ -265,6 +271,7 @@ setup_influx() {
     ensure_token INFLUX_TOKEN_SPEEDTEST homewan-speedtest --write-bucket "$nid" || return 1
     ensure_token INFLUX_TOKEN_REPORT homewan-report --read-bucket "$nid" --read-bucket "$sid" || return 1
     if feature grafana; then ensure_token INFLUX_TOKEN_GRAFANA homewan-grafana --read-buckets || return 1; fi
+    if dnsflow_on; then ensure_token INFLUX_TOKEN_DNSFLOW homewan-dnsflow --write-bucket "$nid" || return 1; fi
     if feature capture; then ensure_ntopng_login "$nid" || return 1; fi
     NEW_SMTP_PASSWORD="" write_secrets
 }
@@ -355,7 +362,8 @@ deploy() {
     step "Configuring the network ports"; configure_capture_port; configure_rps
 
     if [[ "$build" == --build ]] || ! docker image inspect homewan/tools:local >/dev/null 2>&1 \
-        || { feature capture && ! docker image inspect homewan/ntopng:local >/dev/null 2>&1; }; then
+        || { feature capture && ! docker image inspect homewan/ntopng:local >/dev/null 2>&1; } \
+        || { dnsflow_on && ! docker image inspect homewan/flows:local >/dev/null 2>&1; }; then
         step "Downloading images (InfluxDB, Telegraf$(feature capture && printf ', Redis')$(feature grafana && printf ', Grafana'))"
         run_logged hw_compose --progress plain pull --ignore-buildable || fail "could not download images"
         step "Building homewan's own images$(feature capture && printf ' (ntopng takes longest on a Pi)')"

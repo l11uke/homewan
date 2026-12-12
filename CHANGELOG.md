@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Traffic by device, part 1: flow capture and settings (homewan-018)
+
+- New setting group "Traffic by device from DNS" (SPEC 8.8): `DNSFLOW`, `PIHOLE_LOG_DIR`, `DNSFLOW_DIR`, `DNSFLOW_RETENTION_DAYS`, `DNSFLOW_MATCH_MINUTES`, `DNSFLOW_STICKY_HOURS`; new secret `INFLUX_TOKEN_DNSFLOW`. Existing installs keep it off until `homewan reconfigure`.
+- Installer: with layout A and the Pi-hole report on, offers the feature after the data folder question. It finds Pi-hole's log folder from the Pi-hole container's mounts, checks that the log holds DNS answers and is current, and explains the Compose line to add when Pi-hole keeps its log inside the container.
+- New `flows` container (`images/flows`, nfpcapd from Debian's nfdump package) writes 5-minute flow files to `DNSFLOW_DIR/flows`, filtering PPPoE frames when the link uses PPPoE. `homewan.service` waits for `DNSFLOW_DIR`'s drive.
+- `homewan doctor` and the post-install checks cover the flows container, a flow file in the last 10 minutes, and Pi-hole's log. `homewan uninstall --purge` also removes `DNSFLOW_DIR`.
+- Nothing reads the flow files yet: matching and the report sections follow in later releases.
+
 ### SPEC 0.10: traffic by device from DNS (planned)
 
 - New SPEC section 8.8: with layout A and Pi-hole on the same Pi, match each internet connection to the device that looked up its address, using flow records from a new `flows` container (nfpcapd) and Pi-hole's log. Results go into two new Pi-hole report sections: internet use by device, and DNS sent outside Pi-hole. Design only; no code yet.

@@ -28,6 +28,7 @@ verify_all() {
     VERIFY_LINES=(); VERIFY_FAILED=0
     local services=(influxdb telegraf)
     feature capture && services+=(redis ntopng)
+    dnsflow_on && services+=(flows)
     feature grafana && services+=(grafana)
     for svc in "${services[@]}"; do
         state="$(hw_compose ps --format '{{.State}}' "$svc" 2>/dev/null | head -1)"
@@ -50,6 +51,19 @@ verify_all() {
             vpass "traffic data from ntopng is arriving"
         else
             vnote "no traffic data from ntopng yet; it writes every few minutes. Check later with: sudo homewan doctor"
+        fi
+    fi
+
+    if dnsflow_on; then
+        local newest age
+        newest="$(find "${CONF[DNSFLOW_DIR]}/flows" -type f -name 'nfcapd.2*' -printf '%T@\n' 2>/dev/null | sort -n | tail -1)"
+        age=999999; [[ -n "$newest" ]] && age=$(( $(date +%s) - ${newest%.*} ))
+        if (( age <= 600 )); then
+            vpass "flow records are arriving (newest $((age / 60)) min old)"
+        elif ((wait_secs > 0)); then
+            vnote "no finished flow file yet; one is written every 5 minutes. Check later with: sudo homewan doctor"
+        else
+            vfail "no flow file in the last 10 minutes in ${CONF[DNSFLOW_DIR]}/flows (homewan logs flows)"
         fi
     fi
 

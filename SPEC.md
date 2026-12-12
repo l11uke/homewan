@@ -116,7 +116,7 @@ Everything runs in one Docker Compose project named `homewan`. The host runs Doc
 | ntopng | `homewan/ntopng`, built locally on `debian:trixie-slim` from ntop's official Raspberry Pi packages. ntop keeps only recent builds online, so the build takes the newest; `homewan status` shows the version. | capture | host | Captures traffic, writes to the `network` bucket |
 | grafana | `grafana/grafana:12.4.12` | grafana | bridge, port `GRAFANA_PORT` | Optional dashboards |
 | tools | `homewan/tools`, built locally on `python:3.13-slim-trixie`: Ookla CLI from Ookla's signed apt repository, smartmontools, nfdump, report package | run on demand by `homewan run JOB` | bridge | `speedtest`, `smart`, `report`, `daily`, `pihole-report` and `dnsflow` jobs |
-| flows | `homewan/flows`, built locally on `debian:trixie-slim` with Debian's `nfdump` package | dnsflow | host | Writes one flow record per connection every 5 minutes (section 8.8) |
+| flows | `homewan/flows`, built locally on `debian:trixie-slim` with Debian's `nfdump` package | `DNSFLOW=yes` | host | Writes one flow record per connection every 5 minutes (section 8.8) |
 
 ### 5.1.1 Start-up and restarts
 
@@ -307,9 +307,8 @@ The installer explains that homewan's count can differ from the ISP's meter by a
 2. Report recipient, day and time.
 3. Email provider: Gmail, Fastmail, iCloud Mail or custom. Outlook.com is left out: since September 2024 it requires OAuth sign-in for SMTP, which homewan does not support. Each preset fills host, port and security, and shows how to create an app password. The installer sends a test email from the host before continuing.
 4. Outdoor temperature: optional, by town name.
-5. Traffic by device from DNS: offered with layout A when the Pi-hole report is on (section 8.8.2).
-6. Grafana: optional.
-7. Shared metrics store: optional, with the InfluxDB org name and bind address.
+5. Grafana: optional.
+6. Shared metrics store: optional, with the InfluxDB org name and bind address.
 
 ### 7.6 Phase 4: storage
 
@@ -317,6 +316,7 @@ The installer explains that homewan's count can differ from the ISP's meter by a
 2. Recommend a USB SSD on ext4 when present, otherwise the SD card.
 3. Refuse NTFS and exFAT for the data folder. For any folder under a removable mount, add a systemd mount dependency, so the stack waits for the drive and never writes into an empty mount-point folder.
 4. Ask the retention period, with an estimated size.
+5. Traffic by device from DNS: offered with layout A when the Pi-hole report is on (section 8.8.2). It comes after the data folder, which sets its default folder.
 
 #### 7.6.1 Drives
 
@@ -538,12 +538,12 @@ A three-day trial in one home (Dec 2026, 222 GB) attributed 74% of bytes to one 
 
 #### 8.8.2 Configuration
 
-Interview, in phase 3 after the Pi-hole questions, when requirements 1 and 2 hold:
+Interview, in phase 4 after the retention question, when requirements 1 and 2 hold:
 
 1. Explain the feature, its accuracy, and that it adds a capture container and an hourly job.
-2. Find Pi-hole's log folder: the host source of the `/var/log/pihole` mount of a running container whose image is `pihole/pihole`, else `/var/log/pihole`. Check that `pihole.log` there holds `reply` lines with IPv4 addresses. If the container has no such mount, show the Compose lines that add one and offer to continue later.
-3. Ask where to keep flow files and the database, default `DATA_DIR/dnsflow`, with free space and the expected size. Same filesystem rules as `DATA_DIR` (section 7.6).
-4. Ask how many days of detail to keep, default 30.
+2. Find Pi-hole's log folder: the host source of the `/var/log/pihole` mount of a running container whose image is `pihole/pihole`, else `/var/log/pihole`. Check with `lib/py/pihole_logdir.py` that `pihole.log` there holds `reply` lines with IPv4 addresses and changed within the last hour. If the container has no such mount, show the Compose line that adds one and offer to leave the feature off until then.
+3. Ask where to keep flow files and the database, default `DATA_DIR/dnsflow`. The same filesystems are refused as for `DATA_DIR` (section 7.6), and `homewan.service` waits for its mount too.
+4. Ask how many days of detail to keep, default 30, with an estimate of about 50 MB a day (to be confirmed, section 8.8.8).
 
 | Key | File | Default | Purpose |
 |---|---|---|---|
@@ -559,7 +559,7 @@ Turning the feature off stops the container and the timer and keeps `DNSFLOW_DIR
 
 #### 8.8.3 Flow capture
 
-The `flows` service (Compose profile `dnsflow`, host networking, `NET_RAW` and `NET_ADMIN`) runs:
+The `flows` service (in `compose.yml` only when `DNSFLOW=yes` and layout A, host networking, `NET_RAW` and `NET_ADMIN`) runs:
 
 ```
 nfpcapd -i CAPTURE_IFACE -w /flows -S 1 -t 300 -e 300,60 -b 64 -I homewan "FILTER"

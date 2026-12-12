@@ -75,6 +75,19 @@ services:
       - redis
       - influxdb
 
+#%if FEAT_DNSFLOW
+  # One flow record per connection every 5 minutes, for traffic by device (SPEC 8.8).
+  flows:
+    build: {{HOMEWAN_ROOT}}/images/flows
+    image: homewan/flows:local
+    restart: "{{RESTART}}"
+    network_mode: host
+    cap_add: [NET_ADMIN, NET_RAW]
+    volumes:
+      - {{DNSFLOW_DIR}}/flows:/flows
+    command: ["-i", "{{CAPTURE_IFACE}}", "-w", "/flows", "-S", "1", "-t", "300", "-e", "300,60", "-b", "64", "-I", "homewan", "{{FLOWS_FILTER}}"]
+
+#%endif
 #%endif
 #%if FEAT_GRAFANA
   grafana:

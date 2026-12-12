@@ -4,6 +4,9 @@ Requires=docker.service
 After=docker.service network-online.target
 Wants=network-online.target
 RequiresMountsFor={{DATA_DIR}}
+#%if FEAT_DNSFLOW
+RequiresMountsFor={{DNSFLOW_DIR}}
+#%endif
 #%if FEAT_CAPTURE
 After=homewan-capture.service
 Wants=homewan-capture.service

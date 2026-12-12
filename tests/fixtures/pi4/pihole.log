@@ -1,0 +1,6 @@
+Dec  9 20:37:51 dnsmasq[58]: query[A] example.org from 192.0.2.10
+Dec  9 20:37:51 dnsmasq[58]: forwarded example.org to 9.9.9.9
+Dec  9 20:37:51 dnsmasq[58]: reply example.org is <CNAME>
+Dec  9 20:37:51 dnsmasq[58]: reply cdn.example.net is 203.0.113.7
+Dec  9 20:37:52 dnsmasq[58]: query[AAAA] example.org from 192.0.2.10
+Dec  9 20:37:52 dnsmasq[58]: reply example.org is NODATA-IPv6

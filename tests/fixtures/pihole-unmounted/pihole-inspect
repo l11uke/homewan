@@ -1,0 +1,2 @@
+[{"Name": "/pihole", "Config": {"Image": "pihole/pihole:2026.04.0"},
+  "Mounts": [{"Type": "bind", "Source": "/srv/pihole/etc", "Destination": "/etc/pihole"}]}]

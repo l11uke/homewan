@@ -1,0 +1,2 @@
+Dec  9 20:37:51 dnsmasq[58]: query[A] example.org from 192.0.2.10
+Dec  9 20:37:51 dnsmasq[58]: reply example.org is NODATA-IPv4

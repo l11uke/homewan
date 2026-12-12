@@ -191,6 +191,14 @@ cmd_doctor() {
         if [[ "$p" == OK* ]]; then printf '  OK    Pi-hole %s answers at %s\n' "${p#OK }" "${CONF[PIHOLE_URL]}"
         else printf '  FAIL  Pi-hole at %s: %s; fix with: sudo homewan reconfigure\n' "${CONF[PIHOLE_URL]}" "${p#* }"; VERIFY_FAILED=$((VERIFY_FAILED + 1)); fi
     fi
+    if dnsflow_on; then
+        local l; l="$(py pihole_logdir.py check "${CONF[PIHOLE_LOG_DIR]}")"
+        case "$l" in
+            OK*) printf '  OK    Pi-hole log in %s, newest answer %s\n' "${CONF[PIHOLE_LOG_DIR]}" "${l#OK }" ;;
+            STALE*) printf '  FAIL  Pi-hole log in %s has not changed for %s minutes\n' "${CONF[PIHOLE_LOG_DIR]}" "${l#STALE }"; VERIFY_FAILED=$((VERIFY_FAILED + 1)) ;;
+            *) printf '  FAIL  Pi-hole log: %s\n' "${l#FAIL }"; VERIFY_FAILED=$((VERIFY_FAILED + 1)) ;;
+        esac
+    fi
     if [[ -n "${CONF[DISK_EXPECTED]:-}" ]]; then
         local e m u actual
         IFS=',' read -ra _e <<<"${CONF[DISK_EXPECTED]}"
@@ -210,6 +218,7 @@ cmd_uninstall() {
     printf 'This stops and removes homewan: containers, images and timers.\n'
     if [[ "$purge" == --purge ]]; then
         printf 'It also DELETES %s and all data in %s.\n' "$HOMEWAN_ETC" "${CONF[DATA_DIR]}"
+        [[ -n "${CONF[DNSFLOW_DIR]:-}" ]] && printf 'And the flow records and matches in %s.\n' "${CONF[DNSFLOW_DIR]}"
         [[ -n "${CONF[SHARED_BUCKETS]:-}" ]] && printf 'That includes buckets other programs use: %s\n' "${CONF[SHARED_BUCKETS]}"
     else
         printf 'Settings in %s and data in %s are kept.\n' "$HOMEWAN_ETC" "${CONF[DATA_DIR]}"
@@ -226,7 +235,7 @@ cmd_uninstall() {
     rm -f "$NM_CONF"; systemctl reload NetworkManager 2>/dev/null || true
     rm -f "$RPS_RULE"; udevadm control --reload 2>/dev/null || true
     rm -f /usr/local/bin/homewan
-    if [[ "$purge" == --purge ]]; then rm -rf "${CONF[DATA_DIR]}" "$HOMEWAN_ETC"; fi
+    if [[ "$purge" == --purge ]]; then rm -rf "${CONF[DATA_DIR]}" "$HOMEWAN_ETC"; [[ -n "${CONF[DNSFLOW_DIR]:-}" ]] && rm -rf "${CONF[DNSFLOW_DIR]}"; fi
     printf 'homewan is removed. The code is still in %s; delete it if you no longer need it.\n' "$HOMEWAN_ROOT"
 }
 

@@ -12,6 +12,7 @@ FIX = os.path.join(ROOT, "tests", "fixtures", "tools")
 
 from homewan_tools import influx, smart, speedtest  # noqa: E402
 import render  # noqa: E402
+import pihole_logdir  # noqa: E402
 
 
 class TestInfluxLine(unittest.TestCase):
@@ -78,3 +79,38 @@ class TestRender(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestPiholeLogdir(unittest.TestCase):
+    def test_find(self):
+        mounted = [{"Name": "/ph", "Config": {"Image": "pihole/pihole:latest"},
+                    "Mounts": [{"Source": "/srv/log", "Destination": "/var/log/pihole"}]}]
+        inside = [{"Name": "/ph", "Config": {"Image": "pihole/pihole:2026.04.0"}, "Mounts": []}]
+        other = [{"Name": "/db", "Config": {"Image": "influxdb:2.7"}, "Mounts": []}]
+        self.assertEqual(pihole_logdir.find(json.dumps(mounted)), "mounted /srv/log")
+        self.assertEqual(pihole_logdir.find(json.dumps(inside)), "unmounted ph")
+        old = pihole_logdir.TEST
+        pihole_logdir.TEST = True
+        try:
+            self.assertEqual(pihole_logdir.find(json.dumps(other)), "none")
+            self.assertEqual(pihole_logdir.find(""), "none")
+            self.assertEqual(pihole_logdir.find("not json"), "none")
+        finally:
+            pihole_logdir.TEST = old
+
+    def test_check(self):
+        old = pihole_logdir.TEST
+        pihole_logdir.TEST = False
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                self.assertTrue(pihole_logdir.check(d).startswith("FAIL there is no pihole.log"))
+                with open(os.path.join(d, "pihole.log"), "w") as f:
+                    f.write("Dec  9 20:37:51 dnsmasq[58]: reply example.org is NODATA-IPv4\n")
+                self.assertIn("query logging", pihole_logdir.check(d))
+                with open(os.path.join(d, "pihole.log"), "a") as f:
+                    f.write("Dec  9 20:37:52 dnsmasq[58]: reply cdn.example.net is 203.0.113.7\n")
+                self.assertEqual(pihole_logdir.check(d), "OK Dec 9 20:37:52")
+                os.utime(os.path.join(d, "pihole.log"), (1, 1))
+                self.assertTrue(pihole_logdir.check(d).startswith("STALE "))
+        finally:
+            pihole_logdir.TEST = old

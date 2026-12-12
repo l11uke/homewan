@@ -30,6 +30,7 @@ run_case() {
     mkdir -p "$ETC" "$FX"
     cp "$FIX"/pi4/* "$FX"/
     [[ "$capture" != default ]] && cp "$FIX/captures/$capture" "$FX/mirror-capture"
+    [[ -n "${FIX_OVERRIDE:-}" ]] && cp "$FIX/$FIX_OVERRIDE"/* "$FX"/
     printf '%s\n' "$@" > "$WORK/$CASE/answers"
     HOMEWAN_TEST=1 HOMEWAN_ETC="$ETC" HOMEWAN_FIXTURES="$FX" \
         bash "$ROOT/install.sh" --answers "$WORK/$CASE/answers" > "$WORK/$CASE/out" 2>&1
@@ -81,6 +82,7 @@ expect SMTP_HOST smtp.gmail.com; expect SMTP_FROM sender@example.com
 expect INFLUX_ORG homelab; expect INFLUX_BIND 127.0.0.1; expect TZ Australia/Brisbane
 expect PIHOLE_REPORT yes; expect PIHOLE_URL http://localhost:8080; expect PIHOLE_THREAT_LISTS 2
 expect PIHOLE_REPORT_DAY Mon; expect PIHOLE_REPORT_TIME 08:05; expect PIHOLE_NEW_DOMAIN_WEEKS 4
+expect DNSFLOW no; expect DNSFLOW_MATCH_MINUTES 60; expect DNSFLOW_STICKY_HOURS 24
 expect DATA_DIR /var/lib/homewan; expect RETENTION_DAYS 90
 expect DISK_MODE all; expect DISK_MOUNTS ""
 expect DISK_EXPECTED "/media/usb=1A2B3C4D5E6F7A8B"; expect DISK_WARNINGS yes
@@ -236,6 +238,37 @@ echo "Preview mode only warns about old containers"
 HOMEWAN_TEST=1 HOMEWAN_FIXTURES="$FX" HOMEWAN_PREVIEW_DIR="$WORK/preview" bash "$ROOT/install.sh" --preview --answers "$WORK/$CASE/answers" > "$WORK/$CASE/out3" 2>&1
 [[ $? == 0 && -f "$WORK/preview/site.conf" ]] && ok || fail "preview did not finish: $(tail -2 "$WORK/$CASE/out3")"
 
+echo "Traffic by device: PPPoE layout A with Pi-hole, log folder found from the container"
+run_case dnsflow pppoe "${BASE[@]}" GOALS=usage,health HAS_MIRROR=yes LAYOUT=wan_mirror CAP_ENABLED=no \
+    PIHOLE_REPORT=yes PIHOLE_URL=http://localhost:8080 DNSFLOW=yes
+expect_rc 0
+expect DNSFLOW yes; expect PIHOLE_LOG_DIR /srv/pihole/log; expect DNSFLOW_DIR /var/lib/homewan/dnsflow
+expect DNSFLOW_RETENTION_DAYS 30; expect DNSFLOW_MATCH_MINUTES 60; expect DNSFLOW_STICKY_HOURS 24; expect WAN_ENCAP pppoe
+
+echo "Traffic by device: reconfigure keeps the settings, including hand-edited windows"
+sed -i "s/^DNSFLOW_MATCH_MINUTES=.*/DNSFLOW_MATCH_MINUTES='45'/" "$ETC/site.conf"
+rerun_case
+expect_rc 0
+expect DNSFLOW yes; expect PIHOLE_LOG_DIR /srv/pihole/log; expect DNSFLOW_MATCH_MINUTES 45
+
+echo "Traffic by device: Pi-hole's log is inside its container, left off for later"
+FIX_OVERRIDE=pihole-unmounted run_case dnsflow_unmounted default "${BASE[@]}" GOALS=usage,health HAS_MIRROR=yes LAYOUT=wan_mirror \
+    CAP_ENABLED=no PIHOLE_REPORT=yes PIHOLE_URL=http://localhost:8080 DNSFLOW=yes PIHOLE_LOG_ACTION=later
+expect_rc 0
+expect DNSFLOW no; expect PIHOLE_LOG_DIR ""
+
+echo "Traffic by device: a log without DNS answers is refused"
+FIX_OVERRIDE=pihole-noreplies run_case dnsflow_noreplies default "${BASE[@]}" GOALS=usage,health HAS_MIRROR=yes LAYOUT=wan_mirror \
+    CAP_ENABLED=no PIHOLE_REPORT=yes PIHOLE_URL=http://localhost:8080 DNSFLOW=yes PIHOLE_LOG_FAIL=off
+expect_rc 0
+expect DNSFLOW no
+
+echo "Traffic by device: not offered with layout B or without the Pi-hole report"
+run_case dnsflow_b lan "${BASE[@]}" GOALS=usage,devices,health HAS_MIRROR=yes MOST_ON_ROUTER_WIFI=no LAYOUT=lan_mirror \
+    CAP_ENABLED=no PIHOLE_REPORT=yes PIHOLE_URL=http://localhost:8080 DNSFLOW=yes
+expect_rc 0
+expect DNSFLOW no; expect LAYOUT lan_mirror
+
 echo "--answers is refused outside the test suite"
 HOMEWAN_TEST=0 bash "$ROOT/install.sh" --answers /dev/null >/dev/null 2>&1 && fail "accepted" || ok
 
@@ -288,6 +321,19 @@ in_file "$R/telegraf.conf" 'mount_points = \["/"\]'
 [[ -e "$R/systemd/homewan-report.timer" ]] && ok || fail "report timer missing"
 [[ ! -e "$R/systemd/homewan-pihole-report.timer" ]] && ok || fail "Pi-hole timer rendered with the report off"
 
+echo "Rendering: traffic by device on a PPPoE link, data folder on another drive"
+CASE=render_dnsflow
+sed -i "s#^DNSFLOW_DIR=.*#DNSFLOW_DIR='/media/usb/homewan/dnsflow'#" "$WORK/dnsflow/etc/site.conf"
+render_check dnsflow && ok || fail "render failed: $(tail -3 "$WORK/dnsflow/render.out")"
+R="$WORK/dnsflow/etc/rendered"
+compose_ok dnsflow
+in_file "$R/compose.yml" "homewan/flows:local"; in_file "$R/compose.yml" '"pppoes and ip"'
+in_file "$R/compose.yml" "/media/usb/homewan/dnsflow/flows:/flows"; in_file "$R/compose.yml" '"-i", "eth0"'
+in_file "$R/systemd/homewan.service" "RequiresMountsFor=/media/usb/homewan/dnsflow"
+CASE=render_noflows
+in_file "$WORK/layout_a/etc/rendered/compose.yml" "ntopng"; not_in_file "$WORK/layout_a/etc/rendered/compose.yml" "homewan/flows"
+not_in_file "$WORK/layout_a/etc/rendered/systemd/homewan.service" "dnsflow"
+
 echo "Deploy against stand-ins for Docker and InfluxDB, twice"
 CASE=deploy
 D="$WORK/deploy"; mkdir -p "$D/systemd" "$D/bin" "$D/sysnet/eth0/queues/rx-0" "$D/sysnet/eth1/queues/rx-0" "$D/sysnet/eth1/queues/rx-1"
@@ -323,6 +369,18 @@ deploy_run 2 && ok || fail "second deploy failed: $(tail -3 "$D/out2")"
 [[ "$(sec INFLUX_TOKEN_TELEGRAF)" == "$T1" ]] && ok || fail "second deploy replaced a valid token"
 python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); sys.exit(0 if len(s["auths"])==4 and len(s["v1"])==1 else 1)' "$D/state.json" && ok || fail "second deploy added tokens or logins"
 grep -q "v1 auth set-password --username ntopng" "$D/calls.log" && ok || fail "ntopng password not refreshed on second run"
+
+echo "Deploy with traffic by device turned on: flows folder and a write token for it"
+CASE=deploy_dnsflow
+sed -i -e "s#^DNSFLOW=.*#DNSFLOW='yes'#" -e "s#^DNSFLOW_DIR=.*#DNSFLOW_DIR='$D/flowdata'#" \
+    -e "s#^PIHOLE_LOG_DIR=.*#PIHOLE_LOG_DIR='$D/pihole-log'#" -e "s#^DNSFLOW_RETENTION_DAYS=.*#DNSFLOW_RETENTION_DAYS='30'#" "$D/etc/site.conf"
+deploy_run 3 && ok || fail "third deploy failed: $(tail -3 "$D/out3")"
+[[ -n "$(sec INFLUX_TOKEN_DNSFLOW)" ]] && ok || fail "no dnsflow token"
+python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); sys.exit(0 if len(s["auths"])==5 and any(a["description"]=="homewan-dnsflow" for a in s["auths"]) else 1)' "$D/state.json" && ok || fail "dnsflow token not created once"
+[[ -d "$D/flowdata/flows" ]] && ok || fail "flows folder missing"
+in_file "$D/etc/rendered/compose.yml" "homewan/flows:local"
+grep -q "flows is running" "$D/out3" && ok || fail "verify did not check the flows container: $(grep -i flow "$D/out3" | head -3)"
+grep -q "flow file" "$D/out3" && ok || fail "verify did not look for flow files"
 
 echo "homewan bucket add, against the stand-ins"
 CASE=bucket

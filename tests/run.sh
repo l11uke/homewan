@@ -334,6 +334,7 @@ render_check dnsflow && ok || fail "render failed: $(tail -3 "$WORK/dnsflow/rend
 R="$WORK/dnsflow/etc/rendered"
 compose_ok dnsflow
 in_file "$R/compose.yml" "homewan/flows:local"; in_file "$R/compose.yml" '"pppoes and ip"'
+in_file "$R/compose.yml" "cap_add: \[NET_ADMIN, NET_RAW, IPC_LOCK\]"
 in_file "$R/compose.yml" "/media/usb/homewan/dnsflow/flows:/flows"; in_file "$R/compose.yml" '"-i", "eth0"'
 in_file "$R/systemd/homewan.service" "RequiresMountsFor=/media/usb/homewan/dnsflow"
 CASE=render_noflows

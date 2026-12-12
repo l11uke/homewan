@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Traffic by device: flows container starts (homewan-020)
+
+- The flows container exited with `mmap() failed`: nfpcapd locks a 64 MB packet ring in memory, which needs `IPC_LOCK` inside a container. The container now has it.
+
 ### Traffic by device: NTFS folder allowed after a warning (homewan-019)
 
 - The installer refused an NTFS drive for `DNSFLOW_DIR`. It now warns and accepts the folder on confirmation: flow records and matches are short-term and rebuild themselves. The main data folder rule is unchanged.

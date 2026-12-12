@@ -82,7 +82,8 @@ services:
     image: homewan/flows:local
     restart: "{{RESTART}}"
     network_mode: host
-    cap_add: [NET_ADMIN, NET_RAW]
+    # IPC_LOCK: nfpcapd locks its 64 MB packet ring in memory; without it mmap() fails.
+    cap_add: [NET_ADMIN, NET_RAW, IPC_LOCK]
     volumes:
       - {{DNSFLOW_DIR}}/flows:/flows
     command: ["-i", "{{CAPTURE_IFACE}}", "-w", "/flows", "-S", "1", "-t", "300", "-e", "300,60", "-b", "64", "-I", "homewan", "{{FLOWS_FILTER}}"]

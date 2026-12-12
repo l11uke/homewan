@@ -559,7 +559,7 @@ Turning the feature off stops the container and the timer and keeps `DNSFLOW_DIR
 
 #### 8.8.3 Flow capture
 
-The `flows` service (in `compose.yml` only when `DNSFLOW=yes` and layout A, host networking, `NET_RAW` and `NET_ADMIN`) runs:
+The `flows` service (in `compose.yml` only when `DNSFLOW=yes` and layout A, host networking, `NET_RAW`, `NET_ADMIN`, and `IPC_LOCK` so nfpcapd can lock its packet ring in memory) runs:
 
 ```
 nfpcapd -i CAPTURE_IFACE -w /flows -S 1 -t 300 -e 300,60 -b 64 -I homewan "FILTER"

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### SPEC 0.10: traffic by device from DNS (planned)
+
+- New SPEC section 8.8: with layout A and Pi-hole on the same Pi, match each internet connection to the device that looked up its address, using flow records from a new `flows` container (nfpcapd) and Pi-hole's log. Results go into two new Pi-hole report sections: internet use by device, and DNS sent outside Pi-hole. Design only; no code yet.
+
 ### Night shading on report charts (homewan-016)
 
 - Weekly report charts over time (speedtest, internet use, Pi usage, temperature, apps by 6 hours) shade 18:00 to 06:00 local time light grey. Spans are built from local dates, so daylight-saving changes stay on the hour.

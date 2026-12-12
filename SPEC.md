@@ -1,6 +1,6 @@
 # homewan specification
 
-Version 0.9 (draft for review), 2026-12-09
+Version 0.10 (draft for review), 2026-12-13
 
 ## 1. Purpose
 
@@ -22,6 +22,7 @@ An installer interviews the user, checks their hardware and network, and produce
 | Speedtest | On, every 4 hours | Plan speed, to estimate the data each test uses |
 | Traffic capture and protocol breakdown (ntopng) | On when a working mirror is detected | A switch or router with port mirroring, and a second network interface on the Pi |
 | Per-device usage | On with layout B only | Layout B wiring |
+| Traffic by device from DNS (section 8.8) | Off | Layout A, Pi-hole v6 on the same Pi with its log folder on the host, and the Pi-hole report on |
 | Usage against a data cap, with warning emails between reports | On when the plan has a cap | Traffic capture (layout A or B) and the plan's cap rules (section 7.4.1) |
 | Outdoor temperature on the report | Off | A town name or coordinates |
 | Weekly Pi-hole report (section 8.7) | Off | Pi-hole v6 on the network |
@@ -114,7 +115,8 @@ Everything runs in one Docker Compose project named `homewan`. The host runs Doc
 | redis | `redis:8.6.7-alpine` | capture | host, 127.0.0.1:`REDIS_PORT` | ntopng's settings and cache |
 | ntopng | `homewan/ntopng`, built locally on `debian:trixie-slim` from ntop's official Raspberry Pi packages. ntop keeps only recent builds online, so the build takes the newest; `homewan status` shows the version. | capture | host | Captures traffic, writes to the `network` bucket |
 | grafana | `grafana/grafana:12.4.12` | grafana | bridge, port `GRAFANA_PORT` | Optional dashboards |
-| tools | `homewan/tools`, built locally on `python:3.13-slim-trixie`: Ookla CLI from Ookla's signed apt repository, smartmontools, report package | run on demand by `homewan run JOB` | bridge | `speedtest`, `smart` and (later) `report` jobs |
+| tools | `homewan/tools`, built locally on `python:3.13-slim-trixie`: Ookla CLI from Ookla's signed apt repository, smartmontools, nfdump, report package | run on demand by `homewan run JOB` | bridge | `speedtest`, `smart`, `report`, `daily`, `pihole-report` and `dnsflow` jobs |
+| flows | `homewan/flows`, built locally on `debian:trixie-slim` with Debian's `nfdump` package | dnsflow | host | Writes one flow record per connection every 5 minutes (section 8.8) |
 
 ### 5.1.1 Start-up and restarts
 
@@ -138,6 +140,9 @@ homewan-speedtest.timer ──► tools speedtest ──► influxdb: network
 telegraf ────────────────────────────────► influxdb: system
 homewan-report.timer ──► tools report ──reads network, system──► SMTP ──► recipient
 other apps (optional) ───────────────────► influxdb: their own bucket
+mirror ──► flows ──► DNSFLOW_DIR/flows ─┐
+Pi-hole log folder (read-only) ─────────┴► tools dnsflow (hourly) ──► DNSFLOW_DIR/dnsflow.sqlite, influxdb: network
+homewan-pihole-report.timer ──► tools pihole-report ──reads Pi-hole API, dnsflow.sqlite──► SMTP
 ```
 
 ### 5.3 Files on the Pi
@@ -148,6 +153,7 @@ other apps (optional) ───────────────────�
 | `/etc/homewan/site.conf` | Every setting from the interview | root, 644 |
 | `/etc/homewan/secrets.env` | Generated passwords and tokens, SMTP password | root, 600 |
 | `/etc/homewan/devices.csv` | Optional MAC address to device name map, layout B | root, 644 |
+| `DNSFLOW_DIR` (default `DATA_DIR/dnsflow`) | `flows/` (5-minute flow files) and `dnsflow.sqlite`, section 8.8 | root, 755 |
 | `/etc/homewan/rendered/` | Files generated from templates: telegraf.conf, Grafana provisioning | root, 755 |
 | `DATA_DIR` (default `/var/lib/homewan`) | influxdb, redis, ntopng and grafana data, as bind mounts | root, 755 |
 | `/etc/systemd/system/homewan-*.{service,timer}` | Rendered timer units | root, 644 |
@@ -215,6 +221,7 @@ The repo holds code and templates only. No file in the repo holds a value specif
 | `REDIS_PORT` | `6380` | Default, moved when in use |
 | `SHARED_BUCKETS` | `media` | `homewan bucket add` |
 | `PIHOLE_REPORT`, `PIHOLE_URL`, `PIHOLE_THREAT_LISTS`, `PIHOLE_REPORT_DAY`, `PIHOLE_REPORT_TIME`, `PIHOLE_NEW_DOMAIN_WEEKS` | `yes`, `http://localhost:8080`, `2`, `Mon`, `08:05`, `4` | Interview (section 8.7.1); `PIHOLE_NEW_DOMAIN_WEEKS` by hand |
+| `DNSFLOW`, `PIHOLE_LOG_DIR`, `DNSFLOW_DIR`, `DNSFLOW_RETENTION_DAYS`, `DNSFLOW_MATCH_MINUTES`, `DNSFLOW_STICKY_HOURS` | `yes`, `/srv/pihole/log`, `/media/usb/homewan/dnsflow`, `30`, `60`, `24` | Interview (section 8.8.2); the last two by hand |
 
 ### 6.3 secrets.env keys
 
@@ -231,6 +238,7 @@ The repo holds code and templates only. No file in the repo holds a value specif
 | `GRAFANA_ADMIN_PASSWORD` | Grafana web login |
 | `SMTP_PASSWORD` | Typed by the user |
 | `PIHOLE_PASSWORD` | Typed by the user when Pi-hole has a password; empty otherwise |
+| `INFLUX_TOKEN_DNSFLOW` | Write `network`. Generated when `DNSFLOW=yes`. |
 
 `homewan secrets` prints the web logins after asking for sudo. Tokens for shared buckets print once, when created.
 
@@ -299,8 +307,9 @@ The installer explains that homewan's count can differ from the ISP's meter by a
 2. Report recipient, day and time.
 3. Email provider: Gmail, Fastmail, iCloud Mail or custom. Outlook.com is left out: since September 2024 it requires OAuth sign-in for SMTP, which homewan does not support. Each preset fills host, port and security, and shows how to create an app password. The installer sends a test email from the host before continuing.
 4. Outdoor temperature: optional, by town name.
-5. Grafana: optional.
-6. Shared metrics store: optional, with the InfluxDB org name and bind address.
+5. Traffic by device from DNS: offered with layout A when the Pi-hole report is on (section 8.8.2).
+6. Grafana: optional.
+7. Shared metrics store: optional, with the InfluxDB org name and bind address.
 
 ### 7.6 Phase 4: storage
 
@@ -341,6 +350,7 @@ One screen lists every choice, the ports, the data folder and the expected data 
 | ntopng | A point in `network` within 5 minutes |
 | Speedtest | One run now, and its point in `network` |
 | Report | `homewan report --now` sends, marked as a partial first report |
+| Flows | With `DNSFLOW=yes`: a finished 5-minute flow file within 6 minutes, then one `dnsflow` run |
 | Timers | Next run times shown |
 
 The final screen shows the web addresses, where the passwords are, and `homewan doctor` for later checks.
@@ -450,7 +460,7 @@ Interview, in phase 3 after the email settings:
 | `PIHOLE_NEW_DOMAIN_WEEKS` | site.conf | `4` | Weeks of history that decide a domain is new. Not asked; edit site.conf to change. |
 | `PIHOLE_PASSWORD` | secrets.env | empty | Admin or app password; empty when Pi-hole has none |
 
-The job is `pihole-report`, run by `homewan-pihole-report.timer` through `homewan-run@pihole-report.service` (`Persistent=true`). `homewan run pihole-report --dry-run` saves the email to `DATA_DIR/state/report-preview/pihole-report.eml` without sending it or updating history. The container runs with host networking, so a Pi-hole on the same Pi is reachable at `localhost`, and gets no database token. `homewan doctor` checks that Pi-hole answers when the report is on.
+The job is `pihole-report`, run by `homewan-pihole-report.timer` through `homewan-run@pihole-report.service` (`Persistent=true`). `homewan run pihole-report --dry-run` saves the email to `DATA_DIR/state/report-preview/pihole-report.eml` without sending it or updating history. The container runs with host networking, so a Pi-hole on the same Pi is reachable at `localhost`, and gets no database token. With `DNSFLOW=yes` it also mounts `dnsflow.sqlite` read-only (section 8.8.5). `homewan doctor` checks that Pi-hole answers when the report is on.
 
 #### 8.7.2 Data sources
 
@@ -484,6 +494,8 @@ State lives in `DATA_DIR/state/pihole/`: `history.json` (for each of the last `P
 | 4 | New and unknown devices | Devices first seen this week (from the second run on) and devices with no name, each with its first query time, query count and top 10 domains |
 | 5 | New domains | Per device seen before, base domains it asked for this week that it did not ask for in the stored weeks: count and top 5. Reads "Building history: N of 2 weeks" until two earlier runs are stored |
 | 6 | Categories | Household queries by category with shares, including Uncategorised; per device, its top 3 categories and its uncategorised share |
+| 7 | Internet use by device | With `DNSFLOW=yes` (section 8.8.5) |
+| 8 | DNS outside Pi-hole | With `DNSFLOW=yes` (section 8.8.5) |
 
 Subject: `homewan Pi-hole: N threats blocked`, plus `, N new devices` and `(N warnings)` when there are any.
 
@@ -511,6 +523,105 @@ Lists are read line by line and only names this week's domains need are kept, so
 2. Time taken by the first run's list searches on a busy week.
 3. Done (29 Nov 2026): a week's query pages can hold bytes that are not valid UTF-8. The client decodes replies with invalid bytes replaced and accepts control characters in strings.
 
+### 8.8 Traffic by device from DNS
+
+With layout A the mirror sits outside the router, which hides every device behind one public address. When Pi-hole runs on the same Pi, homewan matches each internet connection to the device that looked up its address, and to the name it looked up. The results appear in the Pi-hole report (section 8.7.3, sections 7 and 8).
+
+A three-day trial in one home (Dec 2026, 222 GB) attributed 74% of bytes to one device, 15% to a probable device, and left 10% unattributed.
+
+#### 8.8.1 Requirements
+
+1. `LAYOUT=wan_mirror`. Layout B already sees device addresses; layout C captures nothing.
+2. Pi-hole v6 on this Pi, with the Pi-hole report on (`PIHOLE_REPORT=yes`).
+3. Pi-hole's log folder on the host, with query logging on (`dns.queryLogging`, Pi-hole's default). Pi-hole in Docker needs `/var/log/pihole` bind-mounted to a host folder; without it the log disappears whenever the container is recreated.
+4. IPv4. IPv6 flows and AAAA answers are ignored in version 1.
+
+#### 8.8.2 Configuration
+
+Interview, in phase 3 after the Pi-hole questions, when requirements 1 and 2 hold:
+
+1. Explain the feature, its accuracy, and that it adds a capture container and an hourly job.
+2. Find Pi-hole's log folder: the host source of the `/var/log/pihole` mount of a running container whose image is `pihole/pihole`, else `/var/log/pihole`. Check that `pihole.log` there holds `reply` lines with IPv4 addresses. If the container has no such mount, show the Compose lines that add one and offer to continue later.
+3. Ask where to keep flow files and the database, default `DATA_DIR/dnsflow`, with free space and the expected size. Same filesystem rules as `DATA_DIR` (section 7.6).
+4. Ask how many days of detail to keep, default 30.
+
+| Key | File | Default | Purpose |
+|---|---|---|---|
+| `DNSFLOW` | site.conf | `no` | `yes`: run the flows container and the `dnsflow` job |
+| `PIHOLE_LOG_DIR` | site.conf | empty | Host folder holding `pihole.log`, mounted read-only into the job |
+| `DNSFLOW_DIR` | site.conf | `DATA_DIR/dnsflow` | Flow files and `dnsflow.sqlite` |
+| `DNSFLOW_RETENTION_DAYS` | site.conf | `30` | Days of flow files and database rows kept |
+| `DNSFLOW_MATCH_MINUTES` | site.conf | `60` | Look-back for a DNS answer before a connection starts. Not asked. |
+| `DNSFLOW_STICKY_HOURS` | site.conf | `24` | Fallback look-back for devices that cache answers longer. Not asked. |
+| `INFLUX_TOKEN_DNSFLOW` | secrets.env | generated | Write `network` |
+
+Turning the feature off stops the container and the timer and keeps `DNSFLOW_DIR` until `homewan uninstall --purge`.
+
+#### 8.8.3 Flow capture
+
+The `flows` service (Compose profile `dnsflow`, host networking, `NET_RAW` and `NET_ADMIN`) runs:
+
+```
+nfpcapd -i CAPTURE_IFACE -w /flows -S 1 -t 300 -e 300,60 -b 64 -I homewan "FILTER"
+```
+
+`FILTER` is `pppoes and ip` when `WAN_ENCAP=pppoe`, else `ip`. nfpcapd decodes PPPoE; softflowd does not, which rules it out. `-e 300,60` ends a flow record after 5 minutes of activity or 60 seconds of silence, so a long download becomes a chain of 5-minute records. Files rotate every 5 minutes into dated folders under `DNSFLOW_DIR/flows`.
+
+nfpcapd names the file it writes on shutdown with a 1970 date. Every step reads flow timestamps, never file or folder names. nfpcapd's drop counter wraps and is not reported; completeness is checked against ntopng's totals instead (section 8.8.8).
+
+#### 8.8.4 The dnsflow job
+
+`homewan-dnsflow.timer` runs `homewan run dnsflow` hourly at 7 minutes past (`Persistent=true`). The container gets `PIHOLE_LOG_DIR` read-only, `DNSFLOW_DIR` read-write, host networking for Pi-hole's API, `PIHOLE_PASSWORD` and `INFLUX_TOKEN_DNSFLOW`. A lock file in `DNSFLOW_DIR` stops overlapping runs. Each run:
+
+1. **Reads new DNS lines** from `pihole.log` and `pihole.log.1` (plain or `.gz`), from the stored position onwards. Log lines carry no year: the job takes the current year and steps back one for December lines read in January. It stores query lines (time, client, name, type) and reply chains: a `reply NAME is <CNAME>` line and the reply lines that follow it in the same second belong to the name the client asked for, so a CDN address maps back to the name the device used.
+2. **Imports finished flow files** it has not imported yet (by path and size), decoded with `nfdump -q -N`. `nfcapd.current.*` is skipped.
+3. **Finds the WAN address** for each hour: the address present in the most flows. PPPoE addresses change; one home's changed during the trial. The other end of each flow is the remote address.
+4. **Joins flow records into connections**: same protocol, remote address, remote port and WAN port, with gaps of 120 seconds or less. A connection keeps the match made at its start.
+5. **Matches each new connection** at its start time:
+   1. Names whose answers held the remote address within `DNSFLOW_MATCH_MINUTES` before the start (plus 5 seconds), and the clients that asked for any of those names in the same span. One client: attributed. Several: probable, credited to the client that asked most recently.
+   2. No answer in that span: the latest answer within `DNSFLOW_STICKY_HOURS`, and the clients that asked for that name in that span. One client: attributed. Several: probable.
+   3. Otherwise unattributed.
+6. **Counts DNS sent outside Pi-hole**: flows to port 53 or 853 on any resolver other than Pi-hole's upstreams (read from Pi-hole's API), and to port 443 on a short list in code of public resolvers' DNS-over-HTTPS addresses. Each WAN-to-resolver flow counts as one lookup, per resolver per hour.
+7. **Writes** to InfluxDB `network`: measurement `device_traffic`, tags `device` (client IP) and `tier` (`attributed`, `probable`, `unattributed`), field `bytes`, per hour; measurement `dns_outside`, tag `resolver`, field `lookups`, per hour. Domain detail stays in SQLite only, which keeps InfluxDB's series count small.
+8. **Prunes** database rows and flow files older than `DNSFLOW_RETENTION_DAYS`.
+
+`homewan doctor` checks, with `DNSFLOW=yes`: the flows container is running, the newest flow file is under 10 minutes old, the last `dnsflow` run succeeded, and `PIHOLE_LOG_DIR/pihole.log` is readable and recent.
+
+The trial chose the windows: matching 15 minutes before a connection attributed 45% of bytes, 1 hour 69%, 6 hours 65% and 24 hours 60%; the sticky fallback added 5 points.
+
+#### 8.8.5 Report sections
+
+Two sections at the end of the Pi-hole report, read from `dnsflow.sqlite`, which the report job mounts read-only:
+
+| # | Section | Content |
+|---|---|---|
+| 7 | Internet use by device | Total internet use this week. Per device, busiest first: attributed GB, probable GB, and its top 5 base domains by bytes. Unattributed GB, with the top 10 remote addresses and the base domain last seen for each, if any. Shares of attributed, probable and unattributed bytes. A note that attribution comes from DNS lookups, and that probable means several devices looked up the same name. |
+| 8 | DNS outside Pi-hole | Lookups per resolver this week, and Pi-hole's share of all lookups. A note that one resolver with a steady rate around the clock usually means the router's own connection checks, and that the mirror cannot tell which device sent the rest. |
+
+Devices are named as in section 8.7.2. Volumes use decimal gigabytes, as in the weekly report.
+
+#### 8.8.6 Limits
+
+1. Shared addresses: a CDN address serves many names and devices, which is why the probable tier exists.
+2. Devices that keep a DNS answer longer than `DNSFLOW_STICKY_HOURS`, apps that connect by address without a lookup, and encrypted DNS to resolvers outside the built-in list all end up unattributed.
+3. A lookup sent outside Pi-hole cannot be traced to a device.
+4. The WAN address check assumes most flows involve the WAN address, which holds for layout A.
+
+#### 8.8.7 Deferred
+
+1. Per-device totals in the weekly network report.
+2. Flagging a device that looks up many new domains sharing a top-level domain or subdomain pattern in the Pi-hole report. Planned as its own release.
+3. Layout B and IPv6.
+4. Alerts between reports when DNS goes outside Pi-hole.
+
+#### 8.8.8 To verify during build
+
+1. nfpcapd in the `flows` container records the same flows as the host-installed trial.
+2. Capture completeness: daily flow bytes within 5% of ntopng's WAN total for the same day.
+3. A busy hour's `dnsflow` run finishes in under 5 minutes on a Pi 4.
+4. Flow file and database size per day, for the interview's size estimate.
+5. Reading across Pi-hole's daily log rotation loses and repeats no lines.
+
 ## 9. The homewan command
 
 | Command | Action |
@@ -522,7 +633,7 @@ Lists are read line by line and only names this week's domains need are kept, so
 | `homewan report --now` | Send the report now |
 | `homewan speedtest` | Run one speedtest |
 | `homewan report [--dry-run]` | Send the weekly report now, or with `--dry-run` save it to `DATA_DIR/state/report-preview/` |
-| `homewan run JOB [--dry-run]` | Run a job now: `speedtest`, `smart`, `report`, `daily`, `pihole-report`; `--dry-run` writes or sends nothing |
+| `homewan run JOB [--dry-run]` | Run a job now: `speedtest`, `smart`, `report`, `daily`, `pihole-report`, `dnsflow`; `--dry-run` writes or sends nothing |
 | `homewan logs SERVICE` | Last 100 log lines of a container |
 | `homewan cap` | Show usage against the cap for the current period |
 | `homewan bucket add NAME [--retention DAYS]` | Create a bucket for another program and print a write-only token for it, once |
@@ -553,6 +664,7 @@ homewan/
 │   ├── render.sh  influx.sh  ntopng.sh  timers.sh  ui.sh
 ├── compose/compose.yml
 ├── images/
+│   ├── flows/Dockerfile
 │   ├── ntopng/Dockerfile
 │   └── tools/Dockerfile
 ├── report/                    Python package: report sections, charts, email
@@ -572,3 +684,4 @@ homewan/
 4. `influx restore --bucket` loads a bucket backup from another instance into a new instance with the same org name.
 5. Compose reads `COMPOSE_PROFILES` from `--env-file`, or the `homewan` command passes `--profile` flags itself.
 6. NetworkManager on Raspberry Pi OS 13 keeps an unmanaged capture interface up after reboot.
+7. Items in section 8.8.8.

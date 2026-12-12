@@ -41,7 +41,7 @@ Run each command with `sudo`.
 |---|---|
 | `homewan doctor` | Checks that every service runs, data arrives, timers are set and drives are present |
 | `homewan status` | Shows containers, timers and versions |
-| `homewan reconfigure` | Asks the installer's questions again, with your current answers filled in, then applies them |
+| `homewan reconfigure` | Asks only about settings added since the last run, or every question again with your current answers filled in, then applies them |
 | `homewan apply [--build]` | Rebuilds every file from your settings and restarts what changed; `--build` also rebuilds the images |
 | `homewan speedtest` | Runs a speedtest now |
 | `homewan report [--dry-run]` | Sends the weekly report now; `--dry-run` saves it to `/var/lib/homewan/state/report-preview/` instead |
@@ -89,7 +89,7 @@ The database needs Linux file permissions and a filesystem that survives a power
 A second weekly email, if you run Pi-hole 6 and turn it on in the installer: Pi-hole's health and weekly totals, queries blocked by the blocklists you mark as security threats, a table of every device, new and unnamed devices with the domains they used most, domains each device contacted for the first time, and what kinds of sites the household used. Categories come from the public Block List Project and HaGeZi lists, downloaded weekly. Give devices names in Pi-hole (Local DNS records, or client comments) and the report uses them.
 
 **How do I change a setting?**
-Run `sudo homewan reconfigure`. Press Enter to keep each answer you want to keep.
+Run `sudo homewan reconfigure` and choose to review every setting. Press Enter to keep each answer you want to keep. To answer only questions that are new since your last run, choose the first option instead.
 
 **How do I let another program on the Pi store data in homewan's database?**
 Turn on the shared store during the installer, then run `sudo homewan bucket add NAME`. It prints the address, organisation and a write-only token for that program to use.

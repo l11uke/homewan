@@ -314,12 +314,37 @@ HOMEWAN_VERBOSE="${HOMEWAN_VERBOSE:-0}"
 STEP_N=0
 STEP_TOTAL=8
 STEP_START=0
+STEP_NAME=""
+# Each step's duration from the last set-up, shown as the expected time.
+STEP_TIMES="$HOMEWAN_LOG_DIR/step-times.tsv"
+declare -gA STEP_LAST=() STEP_THIS=()
+
+dur() { if (($1 < 60)); then printf '%ss' "$1"; else printf '%dm%02ds' $(($1 / 60)) $(($1 % 60)); fi; }
+
+step_times_load() {
+    STEP_LAST=(); STEP_THIS=()
+    local n s
+    [[ -r "$STEP_TIMES" ]] || return 0
+    while IFS=$'\t' read -r n s; do [[ "$s" =~ ^[0-9]+$ ]] && STEP_LAST["$n"]="$s"; done < "$STEP_TIMES"
+}
+
+step_times_save() {
+    local k
+    { for k in "${!STEP_THIS[@]}"; do printf '%s\t%s\n' "$k" "${STEP_THIS[$k]}"; done; } > "$STEP_TIMES" 2>/dev/null || true
+}
+
+step_finish() {
+    ((STEP_N > 0)) || return 0
+    local took=$(( $(date +%s) - STEP_START ))
+    STEP_THIS["$STEP_NAME"]=$took
+    printf '        finished in %s\n' "$(dur "$took")" >&2
+}
 
 step() {
-    local now; now=$(date +%s)
-    if ((STEP_N > 0)); then printf '        finished in %ss\n' $(( now - STEP_START )) >&2; fi
-    STEP_N=$((STEP_N + 1)); STEP_START=$now
-    printf '\n[%d/%d] %s\n' "$STEP_N" "$STEP_TOTAL" "$1" >&2
+    step_finish
+    STEP_N=$((STEP_N + 1)); STEP_START=$(date +%s); STEP_NAME="$1"
+    local exp=""; [[ -v "STEP_LAST[$1]" ]] && exp=" (expected about $(dur "${STEP_LAST[$1]}"))"
+    printf '\n[%d/%d] %s  %s%s\n' "$STEP_N" "$STEP_TOTAL" "$(date +%H:%M:%S)" "$1" "$exp" >&2
     printf '\n== %s %s\n' "$(date '+%F %T')" "$1" >&3
 }
 
@@ -353,7 +378,10 @@ deploy() {
     # on its line to the whole script, so nothing else may be redirected here.)
     if [[ -w "$HOMEWAN_LOG_DIR" ]]; then exec 3>>"$HOMEWAN_LOG_DIR/deploy.log"; else exec 3>/dev/null; fi
     STEP_N=0
-    printf '\nSetting up homewan. Full detail goes to %s/deploy.log\n' "$HOMEWAN_LOG_DIR" >&2
+    step_times_load
+    printf '\nSetting up homewan at %s' "$(date +%H:%M:%S)" >&2
+    [[ -v "STEP_LAST[__total__]" ]] && printf ', expected to take about %s' "$(dur "${STEP_LAST[__total__]}")" >&2
+    printf '. Full detail goes to %s/deploy.log\n' "$HOMEWAN_LOG_DIR" >&2
 
     step "Checking Docker"; ensure_docker
     conf_load
@@ -384,6 +412,8 @@ deploy() {
     if feature capture; then run_quiet hw_compose restart ntopng; fi
     run_quiet hw_compose restart telegraf
     step "Installing timers"; install_units
-    printf '        finished in %ss\n\nSet-up took %s.\n' $(( $(date +%s) - STEP_START )) \
-        "$(( ($(date +%s) - t0) / 60 ))m$(( ($(date +%s) - t0) % 60 ))s" >&2
+    step_finish
+    STEP_THIS[__total__]=$(( $(date +%s) - t0 ))
+    step_times_save
+    printf '\nSet-up took %s.\n' "$(dur "${STEP_THIS[__total__]}")" >&2
 }

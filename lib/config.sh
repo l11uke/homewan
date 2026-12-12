@@ -39,6 +39,43 @@ SECRET_KEYS=(
 # InfluxDB itself during deployment.
 GENERATED_SECRETS=(INFLUX_ADMIN_PASSWORD INFLUX_OPERATOR_TOKEN NTOPNG_INFLUX_PASSWORD NTOPNG_ADMIN_PASSWORD GRAFANA_ADMIN_PASSWORD)
 
+# Screen keys answered in completed runs, for quick reconfigure (SPEC 6.1).
+ANSWERS_ASKED="${ANSWERS_ASKED:-$HOMEWAN_ETC/answers.asked}"
+declare -gA SITE_NOW=()   # site.conf as it was before this run
+
+is_site_key() { local k; for k in "${SITE_LAYOUT[@]}"; do [[ "$k" == "$1" ]] && return 0; done; return 1; }
+
+# Known screens: answers.asked when present. An install from before that file
+# counts every site.conf key present in the file as answered; a key missing
+# from it was added by a newer release, so its screen shows.
+quick_load() {
+    UI_KNOWN=(); UI_KNOWN_FROM_FILE=0
+    cfg_read "$SITE_CONF" SITE_NOW
+    local k
+    if [[ -r "$ANSWERS_ASKED" ]]; then
+        # shellcheck disable=SC2034  # read by _ui_quick in ui.sh
+        UI_KNOWN_FROM_FILE=1
+        while IFS= read -r k; do [[ "$k" =~ ^[A-Z][A-Z0-9_]*$ ]] && UI_KNOWN["$k"]=1; done < "$ANSWERS_ASKED"
+    else
+        for k in "${!SITE_NOW[@]}"; do UI_KNOWN["$k"]=1; done
+    fi
+}
+
+write_asked() {
+    local k
+    for k in "${!UI_SEEN[@]}"; do UI_KNOWN["$k"]=1; done
+    printf '%s\n' "${!UI_KNOWN[@]}" | sort | _write_kv_file "$ANSWERS_ASKED" 644
+}
+
+# Settings this run changes, one "  KEY: old -> new" line each.
+changed_settings() {
+    local k
+    for k in "${SITE_LAYOUT[@]}"; do
+        [[ "$k" == "#"* || "$k" == HOMEWAN_CONFIG_VERSION ]] && continue
+        [[ "${SITE_NOW[$k]:-}" != "${ANS[$k]:-}" ]] && printf '  %s: %s -> %s\n' "$k" "${SITE_NOW[$k]:-(none)}" "${ANS[$k]:-(empty)}"
+    done
+}
+
 # cfg_read FILE ARRAY_NAME
 cfg_read() {
     local file="$1" line key val

@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Step times (homewan-023)
+
+- Set-up (`install.sh`, `homewan apply`, `homewan reconfigure`) prints each step's start time and, from the second run on, its expected duration from the last run, plus an expected total. Times are kept in `/var/log/homewan/step-times.tsv`.
+- The test runner prints one line per group as it starts: start time, name, expected duration from the last run on that machine, then the result and time taken. Times are kept in `~/.cache/homewan/test-times.tsv`.
+
+### Test fix (homewan-022)
+
+- A Pi-hole report test failed once its fixed blocklist date fell more than 14 days behind the real clock. The test now dates the blocklist update from the real clock.
+
+### Quick reconfigure (homewan-021)
+
+- `homewan reconfigure` starts with a choice: keep current settings and ask only about new ones (default), or review every setting. The quick path shows only screens for settings added since the last run, failure screens, and a confirmation listing what changes. It skips information screens, the test email and the first speedtest.
+- The installer records the screens answered in each completed run in `/etc/homewan/answers.asked`. Installs from before this release treat `site.conf` keys missing from the file as new.
+
 ### Traffic by device: flows container starts (homewan-020)
 
 - The flows container exited with `mmap() failed`: nfpcapd locks a 64 MB packet ring in memory, which needs `IPC_LOCK` inside a container. The container now has it.

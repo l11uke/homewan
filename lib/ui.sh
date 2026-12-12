@@ -15,6 +15,34 @@ UI_H=22
 UI_W=76
 declare -gA UI_ANSWERS=()
 
+# Quick reconfigure (UI_QUICK=1): a screen answered in an earlier run takes its
+# default, which is the current setting, without showing. New screens, failure
+# screens and the final confirmation still show. See SPEC 6.1.
+UI_QUICK=0
+declare -gA UI_KNOWN=()     # screen keys answered in an earlier run
+UI_KNOWN_FROM_FILE=0        # 1: UI_KNOWN came from answers.asked, so unlisted keys are new
+declare -gA UI_SEEN=()      # screen keys shown or answered this run
+UI_ALWAYS_ASK=" CONFIRM RESUME_DRAFT RECONFIGURE_MODE MIRROR_FAIL_ACTION SMTP_FAIL_ACTION PIHOLE_FAIL_ACTION PIHOLE_LOG_ACTION PIHOLE_LOG_FAIL LINK_SLOW_ACTION CAPTURE_HAS_IP MISSING_PREREQ "
+declare -gA UI_QUICK_FORCE=([SMTP_TEST]=no [FIRST_SPEEDTEST]=no)   # skipped in quick mode: nothing changed to test
+
+# _ui_quick KEY DEFAULT [ALLOW_EMPTY]: in quick mode, take DEFAULT for a known
+# screen. Returns 0 (UI_REPLY set) when the screen should not show.
+_ui_quick() {
+    local key="$1" default="$2" allow_empty="${3:-}"
+    # shellcheck disable=SC2034  # read by write_asked in config.sh
+    [[ "$key" != - ]] && UI_SEEN["$key"]=1
+    ((UI_QUICK)) || return 1
+    [[ "$key" == - || "$UI_ALWAYS_ASK" == *" $key "* ]] && return 1
+    if [[ -v "UI_QUICK_FORCE[$key]" ]]; then UI_REPLY="${UI_QUICK_FORCE[$key]}"; return 0; fi
+    if ((UI_KNOWN_FROM_FILE)); then
+        [[ -v "UI_KNOWN[$key]" ]] || return 1
+    elif declare -F is_site_key >/dev/null && is_site_key "$key"; then
+        [[ -v "UI_KNOWN[$key]" ]] || return 1
+    fi
+    [[ -n "$default" || -n "$allow_empty" ]] || return 1
+    UI_REPLY="$default"
+}
+
 ui_init() {
     if is_test; then
         UI_MODE=answers
@@ -74,6 +102,7 @@ _ui_raw_yesno() {
 # ui_msg KEY TITLE TEXT
 ui_msg() {
     local key="$1" title="$2" text="$3"
+    ((UI_QUICK)) && return 0
     case "$UI_MODE" in
         answers) return 0 ;;
         text) printf '\n== %s ==\n%s\n\nPress Enter to continue. ' "$title" "$text" >&2; read -r _ ;;
@@ -84,7 +113,9 @@ ui_msg() {
 # ui_yesno KEY TITLE TEXT DEFAULT(yes|no) -> UI_REPLY yes|no, status 0 for yes
 ui_yesno() {
     local key="$1" title="$2" text="$3" default="${4:-yes}"
-    if [[ "$UI_MODE" == answers ]]; then
+    if _ui_quick "$key" "$default"; then
+        :
+    elif [[ "$UI_MODE" == answers ]]; then
         _ui_answer "$key" "$default"
     elif _ui_raw_yesno "$title" "$text" "$default"; then
         UI_REPLY=yes
@@ -105,6 +136,9 @@ ui_yesno() {
 # VALIDATOR is a function name; it prints an error and returns 1 for bad input.
 ui_input() {
     local key="$1" title="$2" text="$3" default="$4" validator="${5:-}" err=""
+    if _ui_quick "$key" "$default" && { [[ -z "$validator" ]] || "$validator" "$UI_REPLY" >/dev/null; }; then
+        return 0
+    fi
     while true; do
         case "$UI_MODE" in
             answers) _ui_answer "$key" "$default" ;;
@@ -127,6 +161,7 @@ ui_input() {
 # ui_password KEY TITLE TEXT -> UI_REPLY; empty means keep the current value
 ui_password() {
     local key="$1" title="$2" text="$3"
+    _ui_quick "$key" "" empty && return 0
     case "$UI_MODE" in
         answers) _ui_answer "$key" "-" ; [[ "$UI_REPLY" == "-" ]] && UI_REPLY="" ;;
         text) printf '\n== %s ==\n%s\n> ' "$title" "$text" >&2; read -rs UI_REPLY; printf '\n' >&2 ;;
@@ -143,6 +178,7 @@ ui_menu() {
     local key="$1" title="$2" text="$3" default="$4"; shift 4
     local tags=() i
     for ((i = 1; i <= $#; i += 2)); do tags+=("${!i}"); done
+    _ui_quick "$key" "$default" && return 0
     case "$UI_MODE" in
         answers)
             # Tests read the screens shown from this transcript.
@@ -178,6 +214,7 @@ ui_checklist() {
     for ((i = 1; i <= $#; i += 3)); do
         local s=$((i + 2)); [[ "${!s}" == on ]] && defaults+=("${!i}")
     done
+    _ui_quick "$key" "$(join , "${defaults[@]}")" empty && return 0
     case "$UI_MODE" in
         answers) _ui_answer "$key" "$(join , "${defaults[@]}")" ;;
         text)

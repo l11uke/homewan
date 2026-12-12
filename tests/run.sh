@@ -10,18 +10,48 @@ FIX="$ROOT/tests/fixtures"
 WORK="$(mktemp -d)"
 trap '[[ -n "${HOMEWAN_TEST_KEEP:-}" ]] && printf "Test files kept in %s\n" "$WORK" || rm -rf "$WORK"' EXIT
 PASS=0; FAIL=0; CASE=""
-# --quiet: one line per test group, failure details, and the summary.
+# One line per test group: start time, name, expected duration (from the last
+# run on this machine), result and time taken; then failure details and the
+# summary. --quiet is accepted for compatibility; output is the same.
 # Exit status is non-zero on any failure.
-GROUP=""; GROUP_FAIL=0
+TIMES_FILE="${HOMEWAN_TEST_TIMES:-${XDG_CACHE_HOME:-$HOME/.cache}/homewan/test-times.tsv}"
+declare -A LAST_TIME=() THIS_TIME=()
+if [[ -r "$TIMES_FILE" ]]; then
+    while IFS=$'\t' read -r _n _s; do [[ "$_s" =~ ^[0-9]+$ ]] && LAST_TIME["$_n"]="$_s"; done < "$TIMES_FILE"
+fi
+dur() { if (($1 < 60)); then printf '%ss' "$1"; else printf '%dm%02ds' $(($1 / 60)) $(($1 % 60)); fi; }
+GROUP=""; GROUP_FAIL=0; GROUP_T0=0; LINE_OPEN=0; RUN_T0=$SECONDS
 group_end() {
     [[ -n "$GROUP" ]] || return 0
-    local r="ok"; ((FAIL > GROUP_FAIL)) && r="$((FAIL - GROUP_FAIL)) FAILED"
-    printf '  %-74s %s\n' "${GROUP:0:74}" "$r"
+    local r="ok" took=$((SECONDS - GROUP_T0))
+    ((FAIL > GROUP_FAIL)) && r="$((FAIL - GROUP_FAIL)) FAILED"
+    THIS_TIME["$GROUP"]=$took
+    if ((LINE_OPEN)); then printf '%s %s\n' "$r" "$(dur "$took")"
+    else printf '          %-52s %s %s\n' "${GROUP:0:52}" "$r" "$(dur "$took")"; fi
+    LINE_OPEN=0; GROUP=""
 }
-if [[ "${1:-}" == --quiet ]]; then echo() { group_end; GROUP="$*"; GROUP_FAIL=$FAIL; }; fi
+group_start() {
+    GROUP="$1"; GROUP_FAIL=$FAIL; GROUP_T0=$SECONDS; LINE_OPEN=1
+    local exp=""; [[ -v "LAST_TIME[$1]" ]] && exp="(~$(dur "${LAST_TIME[$1]}")) "
+    printf '%s  %-52s %s' "$(date +%H:%M:%S)" "${1:0:52}" "$exp"
+}
+echo() { group_end; group_start "$*"; }
+save_times() {
+    THIS_TIME[__total__]=$((SECONDS - RUN_T0))
+    mkdir -p "$(dirname "$TIMES_FILE")" 2>/dev/null || return 0
+    local k; for k in "${!THIS_TIME[@]}"; do printf '%s\t%s\n' "$k" "${THIS_TIME[$k]}"; done > "$TIMES_FILE" 2>/dev/null || true
+}
+printf 'Tests started %s' "$(date +%H:%M:%S)"
+[[ -v "LAST_TIME[__total__]" ]] && printf ', expected to take about %s' "$(dur "${LAST_TIME[__total__]}")"
+printf '\n'
 
 ok()   { PASS=$((PASS + 1)); }
-fail() { FAIL=$((FAIL + 1)); printf '  FAIL [%s] %s\n' "$CASE" "$*"; }
+note() { ((LINE_OPEN)) && { printf '\n'; LINE_OPEN=0; }; printf '  note: %s\n' "$*"; }
+fail() {
+    FAIL=$((FAIL + 1))
+    ((LINE_OPEN)) && { printf '\n'; LINE_OPEN=0; }
+    printf '  FAIL [%s] %s\n' "$CASE" "$*"
+}
 
 # run_case NAME CAPTURE ANSWERS... : runs the installer, leaves output in $ETC
 run_case() {
@@ -38,8 +68,9 @@ run_case() {
 }
 
 # rerun_case: run the installer again on the same ETC with new answers
+# Reruns review every setting unless the answers choose otherwise.
 rerun_case() {
-    printf '%s\n' "$@" > "$WORK/$CASE/answers2"
+    printf '%s\n' RECONFIGURE_MODE=all "$@" > "$WORK/$CASE/answers2"
     HOMEWAN_TEST=1 HOMEWAN_ETC="$ETC" HOMEWAN_FIXTURES="$FX" HOMEWAN_UI_TRANSCRIPT="$WORK/$CASE/screens2" \
         bash "$ROOT/install.sh" --answers "$WORK/$CASE/answers2" > "$WORK/$CASE/out2" 2>&1
     RC=$?
@@ -99,6 +130,28 @@ rerun_case LOCATION_SEARCH=Brisbane LOCATION_PICK=1
 expect_rc 0
 diff <(grep -v '^#' "$WORK/site.before") <(grep -v '^#' "$ETC/site.conf") >/dev/null && ok || fail "site.conf changed: $(diff <(grep -v '^#' "$WORK/site.before") <(grep -v '^#' "$ETC/site.conf") | head -5)"
 diff "$WORK/secrets.before" "$ETC/secrets.env" >/dev/null && ok || fail "secrets changed on reconfigure"
+
+echo "Quick reconfigure: current settings kept, typed answers for known screens ignored"
+cp "$ETC/site.conf" "$WORK/site.quick"
+rerun_case RECONFIGURE_MODE=new REPORT_TIME=09:30 PLAN_DOWN_MBPS=999 GRAFANA=no LOCATION_SEARCH=Nowhere
+expect_rc 0
+diff <(grep -v '^#' "$WORK/site.quick") <(grep -v '^#' "$ETC/site.conf") >/dev/null && ok || fail "quick reconfigure changed site.conf: $(diff <(grep -v '^#' "$WORK/site.quick") <(grep -v '^#' "$ETC/site.conf") | head -4)"
+[[ -s "$ETC/answers.asked" ]] && grep -qx PLAN_DOWN_MBPS "$ETC/answers.asked" && ok || fail "answers.asked not written"
+grep -q "smtp_test\|Sending a test email" "$WORK/$CASE/out2" && fail "quick reconfigure sent a test email" || ok
+
+echo "Quick reconfigure: a setting added by a newer release is asked, the rest kept"
+sed -i '/^DNSFLOW/d; /^PIHOLE_LOG_DIR/d' "$ETC/site.conf"
+sed -i '/^DNSFLOW/d; /^PIHOLE_LOG_DIR/d' "$ETC/answers.asked"
+rerun_case RECONFIGURE_MODE=new DNSFLOW=yes REPORT_TIME=09:30
+expect_rc 0
+expect DNSFLOW yes; expect PIHOLE_LOG_DIR /srv/pihole/log; expect DNSFLOW_DIR /var/lib/homewan/dnsflow; expect REPORT_TIME 08:00
+
+echo "Quick reconfigure on an install from before answers.asked: missing site.conf keys are new"
+rm -f "$ETC/answers.asked"
+sed -i '/^DNSFLOW/d; /^PIHOLE_LOG_DIR/d' "$ETC/site.conf"
+rerun_case RECONFIGURE_MODE=new DNSFLOW=no PLAN_DOWN_MBPS=999
+expect_rc 0
+expect DNSFLOW no; expect PLAN_DOWN_MBPS 100
 
 echo "Layout B with devices, split peak/off-peak cap over rolling 30 days"
 run_case layout_b lan "${BASE[@]}" \
@@ -373,6 +426,9 @@ grep -q "udevadm control --reload" "$D/calls.log" && ok || fail "udev rules not 
 grep -q "pull --ignore-buildable" "$D/calls.log" && grep -q "profile tools build" "$D/calls.log" && ok || fail "images not pulled and built"
 grep -q "OK    Pi health data is arriving" "$D/out1" && ok || fail "verify output: $(tail -5 "$D/out1")"
 deploy_run 2 && ok || fail "second deploy failed: $(tail -3 "$D/out2")"
+grep -qE '^\[1/8\] [0-9]{2}:[0-9]{2}:[0-9]{2}  Checking Docker \(expected about [0-9]+s\)' "$D/out2" && ok || fail "step lines lack start time or expected duration: $(grep -m1 '^\[1/8\]' "$D/out2")"
+grep -q "expected to take about" "$D/out2" && ok || fail "no expected total on the second deploy"
+[[ -s "$D/log/step-times.tsv" ]] && ok || fail "step times not saved"
 [[ "$(sec INFLUX_TOKEN_TELEGRAF)" == "$T1" ]] && ok || fail "second deploy replaced a valid token"
 python3 -c 'import json,sys; s=json.load(open(sys.argv[1])); sys.exit(0 if len(s["auths"])==4 and len(s["v1"])==1 else 1)' "$D/state.json" && ok || fail "second deploy added tokens or logins"
 grep -q "v1 auth set-password --username ntopng" "$D/calls.log" && ok || fail "ntopng password not refreshed on second run"
@@ -492,7 +548,7 @@ elif command -v docker >/dev/null && docker image inspect homewan/tools:local >/
     docker run --rm --entrypoint python -v "$ROOT:/src:ro" -w /src -e PYTHONDONTWRITEBYTECODE=1 homewan/tools:local \
         -m unittest -q tests.test_report > "$WORK/report.out" 2>&1 && ok || fail "$(tail -8 "$WORK/report.out")"
 else
-    printf '  note: report tests skipped (needs pandas and matplotlib, or the homewan/tools image)\n'
+    note 'report tests skipped (needs pandas and matplotlib, or the homewan/tools image)'
     ok
 fi
 
@@ -505,7 +561,7 @@ elif command -v docker >/dev/null && docker image inspect homewan/tools:local >/
     docker run --rm --entrypoint python -v "$ROOT:/src:ro" -w /src -e PYTHONDONTWRITEBYTECODE=1 homewan/tools:local \
         -m unittest -q tests.test_pihole > "$WORK/pihole.out" 2>&1 && ok || fail "$(tail -8 "$WORK/pihole.out")"
 else
-    printf '  note: Pi-hole report tests skipped (needs tldextract, or the homewan/tools image after homewan apply --build)\n'
+    note 'Pi-hole report tests skipped (needs tldextract, or the homewan/tools image after homewan apply --build)'
     ok
 fi
 
@@ -518,5 +574,6 @@ c() { python3 -I "$ROOT/lib/py/mirror_classify.py" 9.9.9.9 192.168.1.0/24 < "$FI
 [[ "$(c pppoe)" == $'WAN\tyes' ]] && ok || fail "pppoe: $(c pppoe)"
 
 group_end
-printf '%d passed, %d failed\n' "$PASS" "$FAIL"
+save_times
+printf '%d passed, %d failed in %s\n' "$PASS" "$FAIL" "$(dur $((SECONDS - RUN_T0)))"
 ((FAIL == 0))

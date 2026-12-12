@@ -340,7 +340,7 @@ class MainTests(unittest.TestCase):
     def test_dry_run_saves_and_keeps_history(self):
         tmp = tempfile.mkdtemp()
         with mock.patch.object(report, "STATE_DIR", tmp), mock.patch.dict(os.environ, ENV), \
-                mock.patch.object(report, "Pihole", lambda url, pw: _Ctx(FakePihole())), \
+                mock.patch.object(report, "Pihole", lambda url, pw: _Ctx(_fresh())), \
                 mock.patch.object(categories, "refresh", return_value=[]):
             self.assertEqual(report.main(["--dry-run"]), 0)
         with open(os.path.join(tmp, "report-preview", "pihole-report.eml"), "rb") as f:
@@ -352,7 +352,7 @@ class MainTests(unittest.TestCase):
         tmp = tempfile.mkdtemp()
         sent = []
         with mock.patch.object(report, "STATE_DIR", tmp), mock.patch.dict(os.environ, ENV), \
-                mock.patch.object(report, "Pihole", lambda url, pw: _Ctx(FakePihole())), \
+                mock.patch.object(report, "Pihole", lambda url, pw: _Ctx(_fresh())), \
                 mock.patch.object(categories, "refresh", return_value=[]), \
                 mock.patch.object(report.mail, "send", lambda s, m: sent.append(m)):
             report.main([])
@@ -367,6 +367,11 @@ class MainTests(unittest.TestCase):
         self.assertEqual(sent[-1]["Subject"], "homewan Pi-hole: Pi-hole unreachable")
         with open(os.path.join(tmp, "pihole", "history.json")) as f:
             self.assertEqual(len(json.load(f)["weeks"]), 1)
+
+
+def _fresh():
+    """A FakePihole whose blocklists updated 2 days before the real clock, which main() reads."""
+    return FakePihole(gravity_age_days=(T - time.time()) / 86400 + 2)
 
 
 class _Ctx:

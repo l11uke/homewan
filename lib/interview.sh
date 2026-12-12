@@ -1052,6 +1052,13 @@ Storage
 phase_summary() {
     ui_msg - "Summary" "$(summary_text)"
     local q="Save these settings and set up homewan?" save_label="Save and continue"
+    if ((UI_QUICK)); then
+        local ch; ch="$(changed_settings)"
+        q="Changes:
+${ch:-  none; homewan sets up the current settings again}
+
+Save and set up homewan?"
+    fi
     if ((${HOMEWAN_PREVIEW:-0})); then
         q="This is a preview. Saving writes the settings to $HOMEWAN_ETC/site.conf and sets up nothing."
         save_label="Save the preview settings"

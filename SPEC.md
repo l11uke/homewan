@@ -165,7 +165,11 @@ The repo holds code and templates only. No file in the repo holds a value specif
 
 ### 6.1 Rules
 
-1. Every value specific to a home comes from an answer in the interview. The installer asks every question on every run of `install.sh` and `homewan reconfigure`, including on a reinstall over an existing configuration. On those runs, current values prefill each answer, so pressing Enter keeps them. Only commands that change no settings (`apply`, `update`, `status`, `doctor`) skip the interview.
+1. Every value specific to a home comes from an answer in the interview. On a first install the installer asks every question. When `site.conf` exists, `install.sh` and `homewan reconfigure` first ask how to go through the settings:
+   1. **Keep current settings, ask only about new ones** (default). A screen answered in an earlier run takes its current value without showing. Screens for settings added since then show, as do failure and retry screens and the final confirmation, which lists every setting that changes. Information screens, the test email and the first speedtest are skipped. `/etc/homewan/answers.asked` records the screens answered in completed runs; an install from before that file treats any `site.conf` key missing from the file as new.
+   2. **Review every setting**: every question shows, prefilled with the current value, so pressing Enter keeps it.
+
+   Only commands that change no settings (`apply`, `update`, `status`, `doctor`) skip the interview.
 2. The installer writes `site.conf` and `secrets.env` from the answers. Hand edits survive, because `homewan apply` re-renders everything from these two files, and the next interview prefills from them.
 3. Both files use `KEY=value` lines, so bash, systemd `EnvironmentFile` and Compose `--env-file` read them without a parser.
 4. Every other configuration file is rendered from a template in `/opt/homewan/templates` into `/etc/homewan/rendered`.
@@ -628,7 +632,7 @@ Devices are named as in section 8.7.2. Volumes use decimal gigabytes, as in the 
 |---|---|
 | `homewan status` | Services, last data point per source, next timer runs |
 | `homewan doctor` | Every check from phase 7, plus disk space, mount checks and mirror traffic in the last 5 minutes |
-| `homewan reconfigure` | Rerun the full interview with current values prefilled, then apply |
+| `homewan reconfigure` | Rerun the interview, asking only about new settings or reviewing every one (section 6.1), then apply |
 | `homewan apply` | Re-render templates and restart what changed |
 | `homewan report --now` | Send the report now |
 | `homewan speedtest` | Run one speedtest |

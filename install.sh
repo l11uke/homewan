@@ -62,6 +62,13 @@ main() {
     fi
 
     local mode="install"; [[ -f "$SITE_CONF" ]] && mode="reconfigure"
+    if [[ $mode == reconfigure ]] && ! ((HOMEWAN_PREVIEW)); then
+        quick_load
+        ui_menu RECONFIGURE_MODE "homewan is already set up" "How do you want to go through the settings?" new \
+            new "Keep current settings; ask only about new settings (fastest)" \
+            all "Review every setting"
+        [[ "$UI_REPLY" == new ]] && UI_QUICK=1
+    fi
     ui_msg - "Welcome to homewan" "homewan watches your internet connection and emails you a weekly report.
 
 This installer:
@@ -87,6 +94,7 @@ Press Esc on any screen to save your answers and quit."
 
     write_site_conf
     write_secrets
+    write_asked
     rm -f "$ANSWERS_DRAFT"
 
     if ((HOMEWAN_PREVIEW)); then

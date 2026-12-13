@@ -354,12 +354,90 @@ def build(ph, s, now, history, cache_dir=None, overrides=None):
     section("Categories", h, plain_table(["Category", "Queries", "Share"], hrows) + ["", "  Top categories per device"]
             + plain_table(["Device", "Top categories", "Uncategorised"], prows), note)
 
+    # 7 and 8. Traffic by device from DNS (SPEC 8.8.5). A failure here costs these two
+    # sections only: the rest of the report still goes out, with a warning.
+    if s.get("DNSFLOW") == "yes":
+        names = dict(comment_names)
+        names.update({d.ip: label(d, comment_names) for d in devs})
+        try:
+            dnsflow_sections(section, warnings, s, start.timestamp(), end.timestamp(), names, q_now)
+        except Exception as e:  # noqa: BLE001 - any failure is reported, never fatal
+            warnings.append(f"The traffic-by-device sections could not be built: {e}")
+
     new_devices = sum(1 for d in devs if have_history and d.ip not in known)
     bits = [f"{total_threats} threat{'s' if total_threats != 1 else ''} blocked"]
     if new_devices:
         bits.append(f"{new_devices} new device{'s' if new_devices != 1 else ''}")
     subject = f"homewan Pi-hole: {', '.join(bits)}" + (f" ({len(warnings)} warning{'s' if len(warnings) > 1 else ''})" if warnings else "")
     return (subject, *render(s, start, end, warnings, sections, text), next_history(history, now, week, keep))
+
+
+def wan_hourly(s, start, end):
+    """ntopng's WAN bytes per hour, keyed by the hour's start (aggregateWindow labels the end)."""
+    from ..report.queries import Source
+    src = Source(s)
+    try:
+        df = src.wan_hourly(datetime.fromtimestamp(start, timezone.utc), datetime.fromtimestamp(end, timezone.utc))
+    finally:
+        src.close()
+    return {int(r._time.timestamp()) - 3600: float(r._value or 0) for r in df.itertuples()}
+
+
+def dnsflow_sections(section, warnings, s, start, end, names, pihole_queries, db_path=None, wan_source=wan_hourly):
+    from ..dnsflow import report as dr
+    db = dr.open_ro(db_path or os.environ.get("DNSFLOW_DB", "/dnsflow/dnsflow.sqlite"))
+    try:
+        u = dr.usage_section(db, start, end, names, base_domain)
+        o = dr.outside_section(db, start, end, pihole_queries)
+    finally:
+        db.close()
+
+    title = "Internet use by device"
+    if not u["total"]:
+        since = f" Matching started {datetime.fromtimestamp(u['first'], s.tz):%-d %b %H:%M}." if u.get("first") else ""
+        section(title, "", [], "No traffic matched this week yet." + since)
+    else:
+        t = u["total"]
+        tiers = u["tiers"]
+        share = (f"Total internet use {dr.size(t)}: {pct(tiers.get('attributed', 0), t)} attributed to one device, "
+                 f"{pct(tiers.get('probable', 0), t)} probable, {pct(tiers.get('unattributed', 0), t)} unattributed.")
+        hdr = ["Device", "Attributed", "Probable", "Top domains"]
+        rows = [(name, dr.size(a), dr.size(pr), "; ".join(f"{d} {dr.size(b)}" for d, b in tops))
+                for name, a, pr, tops in u["devices"]]
+        rhdr = ["Address", "Unattributed", "Last name seen"]
+        rrows = [(ip, dr.size(b), n or "-") for ip, b, n in u["remotes"]]
+        try:
+            share_c, hours = dr.completeness(u["hourly"], wan_source(s, start, end))
+            if share_c is None:
+                check = "Capture check: not enough hours recorded by both ntopng and the flow capture yet."
+            else:
+                check = f"Capture check: the flow records hold {share_c:.1%} of ntopng's WAN bytes over {hours} hours."
+                if not dr.COMPLETE_LOW <= share_c <= dr.COMPLETE_HIGH:
+                    warnings.append(f"The flow capture recorded {share_c:.0%} of ntopng's WAN bytes this week; "
+                                    "traffic by device may be incomplete (sudo homewan doctor).")
+        except Exception as e:  # noqa: BLE001
+            check = f"Capture check unavailable: {e}"
+        note = ("Attribution comes from DNS: each connection is credited to the device that looked up its address. "
+                "Probable means several devices looked up the same name; the most recent is shown.")
+        h = (f"<p>{esc(share)}</p>" + table(hdr, rows, ["left", "right", "right", "left"])
+             + f"<p>Unattributed: {esc(dr.size(u['unattributed']))}. Top addresses:</p>"
+             + table(rhdr, rrows, ["left", "right", "left"]) + f"<p style=\"color:#666\">{esc(check)}</p>")
+        txt = ([f"  {share}"] + plain_table(hdr, rows) + ["", f"  Unattributed: {dr.size(u['unattributed'])}. Top addresses:"]
+               + plain_table(rhdr, rrows) + ["", f"  {check}"])
+        section(title, h, txt, note)
+
+    title = "DNS outside Pi-hole"
+    if o["pihole_share"] is None:
+        section(title, "", [], "No lookups recorded this week.")
+        return
+    lead = (f"Pi-hole answered {o['pihole_share']:.0%} of lookups this week; "
+            f"{o['outside']:,} went to other resolvers.")
+    hdr = ["Resolver", "Kind", "Lookups"]
+    rows = [(r, k, f"{n:,}") for r, k, n in o["rows"]]
+    note = ("One resolver with a steady rate around the clock usually means the router's own connection checks. "
+            "The mirror cannot tell which device sent the rest.")
+    section(title, f"<p>{esc(lead)}</p>" + (table(hdr, rows, ["left", "left", "right"]) if rows else ""),
+            [f"  {lead}"] + (plain_table(hdr, rows) if rows else []), note)
 
 
 def render(s, start, end, warnings, sections, text):

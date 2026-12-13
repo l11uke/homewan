@@ -70,11 +70,16 @@ run_tools() {
             args+=(-e "INFLUX_TOKEN_REPORT=${SECRETS[INFLUX_TOKEN_REPORT]:-}" -e "SMTP_PASSWORD=${SECRETS[SMTP_PASSWORD]:-}") ;;
         pihole-report)
             [[ "${CONF[PIHOLE_REPORT]:-no}" == yes ]] || die "the Pi-hole report is off; turn it on with: sudo homewan reconfigure"
-            # Host networking, so a Pi-hole on this Pi is reachable at localhost. The job needs no database.
+            # Host networking, so a Pi-hole on this Pi is reachable at localhost.
             args[2]=host
             local cats="$HOMEWAN_ETC/categories.csv"
             [[ -f "$cats" ]] && args+=(-v "$cats:/etc/homewan/categories.csv:ro")
-            args+=(-e "PIHOLE_PASSWORD=${SECRETS[PIHOLE_PASSWORD]:-}" -e "SMTP_PASSWORD=${SECRETS[SMTP_PASSWORD]:-}") ;;
+            args+=(-e "PIHOLE_PASSWORD=${SECRETS[PIHOLE_PASSWORD]:-}" -e "SMTP_PASSWORD=${SECRETS[SMTP_PASSWORD]:-}")
+            # Traffic by device: the matching database read-only, and ntopng's totals for the capture check.
+            if dnsflow_on; then
+                args+=(-v "${CONF[DNSFLOW_DIR]}:/dnsflow:ro" -e DNSFLOW_DB=/dnsflow/dnsflow.sqlite
+                       -e "INFLUX_URL=http://127.0.0.1:${CONF[INFLUX_PORT]}" -e "INFLUX_TOKEN_REPORT=${SECRETS[INFLUX_TOKEN_REPORT]:-}")
+            fi ;;
         dnsflow)
             dnsflow_on || die "traffic by device is off; turn it on with: sudo homewan reconfigure"
             # Host networking reaches Pi-hole and InfluxDB on this Pi. Folders mount at fixed paths.

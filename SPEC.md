@@ -464,7 +464,7 @@ Interview, in phase 3 after the email settings:
 | `PIHOLE_NEW_DOMAIN_WEEKS` | site.conf | `4` | Weeks of history that decide a domain is new. Not asked; edit site.conf to change. |
 | `PIHOLE_PASSWORD` | secrets.env | empty | Admin or app password; empty when Pi-hole has none |
 
-The job is `pihole-report`, run by `homewan-pihole-report.timer` through `homewan-run@pihole-report.service` (`Persistent=true`). `homewan run pihole-report --dry-run` saves the email to `DATA_DIR/state/report-preview/pihole-report.eml` without sending it or updating history. The container runs with host networking, so a Pi-hole on the same Pi is reachable at `localhost`, and gets no database token. With `DNSFLOW=yes` it also mounts `dnsflow.sqlite` read-only (section 8.8.5). `homewan doctor` checks that Pi-hole answers when the report is on.
+The job is `pihole-report`, run by `homewan-pihole-report.timer` through `homewan-run@pihole-report.service` (`Persistent=true`). `homewan run pihole-report --dry-run` saves the email to `DATA_DIR/state/report-preview/pihole-report.eml` without sending it or updating history. The container runs with host networking, so a Pi-hole on the same Pi is reachable at `localhost`, and gets no database token. With `DNSFLOW=yes` it also mounts `DNSFLOW_DIR` read-only and gets `INFLUX_TOKEN_REPORT` (read) for the capture check (section 8.8.5). `homewan doctor` checks that Pi-hole answers when the report is on.
 
 #### 8.7.2 Data sources
 
@@ -569,7 +569,7 @@ The `flows` service (in `compose.yml` only when `DNSFLOW=yes` and layout A, host
 nfpcapd -i CAPTURE_IFACE -w /flows -S 1 -t 300 -e 300,60 -b 64 -I homewan "FILTER"
 ```
 
-`FILTER` is `pppoes and ip` when `WAN_ENCAP=pppoe`, else `ip`. nfpcapd decodes PPPoE; softflowd does not, which rules it out. `-e 300,60` ends a flow record after 5 minutes of activity or 60 seconds of silence, so a long download becomes a chain of 5-minute records. Files rotate every 5 minutes into dated folders under `DNSFLOW_DIR/flows`.
+`FILTER` is `ip or (pppoes and ip)`: plain IPv4 and IPv4 inside PPPoE, whatever the mirror test recorded in `WAN_ENCAP`. (Version 0.10 chose the filter from `WAN_ENCAP`, and a home whose mirror test missed PPPoE captured nothing.) nfpcapd decodes PPPoE; softflowd does not, which rules it out. `-e 300,60` ends a flow record after 5 minutes of activity or 60 seconds of silence, so a long download becomes a chain of 5-minute records. Files rotate every 5 minutes into dated folders under `DNSFLOW_DIR/flows`.
 
 nfpcapd names the file it writes on shutdown with a 1970 date. Every step reads flow timestamps, never file or folder names. nfpcapd's drop counter wraps and is not reported; completeness is checked against ntopng's totals instead (section 8.8.8).
 
@@ -606,6 +606,10 @@ Two sections at the end of the Pi-hole report, read from `dnsflow.sqlite`, which
 
 Devices are named as in section 8.7.2. Volumes use decimal gigabytes, as in the weekly report.
 
+Section 7 ends with a capture check: flow bytes over ntopng's WAN bytes (`iface:l4protos`), for the hours both recorded, leaving out the first and last such hour. Outside 95% to 105% it adds a report warning. When InfluxDB cannot be read the line says so and the report carries on.
+
+Both sections are built inside one guard: if either fails (no database, a read error), the report goes out without them and with a warning naming the error.
+
 #### 8.8.6 Limits
 
 1. Shared addresses: a CDN address serves many names and devices, which is why the probable tier exists.
@@ -623,7 +627,7 @@ Devices are named as in section 8.7.2. Volumes use decimal gigabytes, as in the 
 #### 8.8.8 To verify during build
 
 1. nfpcapd in the `flows` container records the same flows as the host-installed trial.
-2. Capture completeness: daily flow bytes within 5% of ntopng's WAN total for the same day.
+2. Capture completeness: flow bytes within 5% of ntopng's WAN total. Checked weekly by the report (section 8.8.5).
 3. A busy hour's `dnsflow` run finishes in under 5 minutes on a Pi 4.
 4. Flow file and database size per day, for the interview's size estimate. Trial data (3 days, 1.25 million flows) made a 68 MB database, about 23 MB a day; flow files still to measure.
 6. Trial data replayed through the job: 72.9% attributed, 16.6% probable, 10.5% unattributed, in 19 seconds on a 2-core x86 workspace.

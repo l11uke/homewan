@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Traffic by device, part 3: report sections (homewan-025)
+
+- The Pi-hole report gains section 7, internet use by device (attributed and probable volume per device with its top domains, unattributed volume with the top addresses, and a capture check against ntopng's WAN bytes), and section 8, DNS outside Pi-hole (Pi-hole's share of lookups, and lookups per outside resolver). A failure in either section leaves the rest of the report intact and adds a warning. SPEC 8.8.5.
+- The Pi-hole report job mounts `DNSFLOW_DIR` read-only and gets the report's read token when traffic by device is on.
+- The flows container captures plain and PPPoE frames on every link (`ip or (pppoes and ip)`). It used `WAN_ENCAP`, and a home whose mirror test missed PPPoE captured nothing.
+- Set-up keeps separate expected totals for runs that build images and runs that do not.
+
 ### Traffic by device, part 2: the hourly matching job (homewan-024)
 
 - New `dnsflow` job (`homewan run dnsflow [--dry-run]`), run hourly at 7 minutes past by `homewan-dnsflow.timer` (SPEC 8.8.4). Each run reads new lines from Pi-hole's log (following its daily rotation), imports finished flow files with nfdump, finds the WAN address per hour (including a PPPoE address change), joins flow records into connections, and credits each new connection to the device that looked up its address: attributed, probable or unattributed. It counts DNS lookups sent to resolvers other than Pi-hole's own, writes hourly `device_traffic` and `dns_outside` points to InfluxDB, and prunes data older than `DNSFLOW_RETENTION_DAYS`.

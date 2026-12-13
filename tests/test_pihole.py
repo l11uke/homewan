@@ -382,3 +382,77 @@ class _Ctx:
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DnsflowSectionTests(unittest.TestCase):
+    """Report sections 7 and 8 (SPEC 8.8.5), from a small dnsflow database."""
+
+    def make_db(self):
+        from homewan_tools.dnsflow import store
+        d = tempfile.mkdtemp()
+        path = os.path.join(d, "dnsflow.sqlite")
+        db = store.connect(path)
+        h = int(T) // 3600 * 3600 - 6 * 3600
+        with db:
+            for i in range(5):
+                db.execute("INSERT INTO usage VALUES (?, '10.0.0.10', 'attributed', 'steamcontent.com', '', ?)", (h + i * 3600, 2_000_000_000))
+                db.execute("INSERT INTO usage VALUES (?, '10.0.0.51', 'probable', 'netflix.com', '', ?)", (h + i * 3600, 300_000_000))
+                db.execute("INSERT INTO usage VALUES (?, '', 'unattributed', '', '203.0.113.9', ?)", (h + i * 3600, 100_000_000))
+            db.execute("INSERT INTO dns_answer VALUES (?, '203.0.113.9', 'cdn.example.net')", (h,))
+            db.execute("INSERT INTO outside VALUES (?, '8.8.8.8', 53, 900)", (h,))
+            db.execute("INSERT INTO outside VALUES (?, '1.1.1.1', 443, 100)", (h,))
+        db.close()
+        return path, h
+
+    def run_sections(self, path, wan):
+        out, warnings = [], []
+        report.dnsflow_sections(lambda title, h, txt, note=None: out.append((title, h, "\n".join(txt), note)),
+                                warnings, Settings(env=dict(ENV)), T - 7 * 86400, T, {"10.0.0.10": "leah-pc"}, 9000,
+                                db_path=path, wan_source=lambda s, a, b: wan)
+        return out, warnings
+
+    def test_sections(self):
+        path, h = self.make_db()
+        wan = {h + i * 3600: 2_400_000_000 for i in range(5)}
+        out, warnings = self.run_sections(path, wan)
+        self.assertEqual([o[0] for o in out], ["Internet use by device", "DNS outside Pi-hole"])
+        use = out[0][2]
+        self.assertIn("Total internet use 12.0 GB: 83.3% attributed to one device, 12.5% probable, 4.2% unattributed.", use)
+        self.assertIn("leah-pc | 10.0 GB | - | steamcontent.com 10.0 GB", use)
+        self.assertIn("10.0.0.51 | - | 1.5 GB | netflix.com 1.5 GB", use)
+        self.assertIn("203.0.113.9 | 500 MB | example.net", use)
+        self.assertIn("Capture check: the flow records hold 100.0% of ntopng's WAN bytes over 3 hours.", use)
+        self.assertEqual(warnings, [])
+        dns = out[1][2]
+        self.assertIn("Pi-hole answered 90% of lookups this week; 1,000 went to other resolvers.", dns)
+        self.assertIn("8.8.8.8 | DNS | 900", dns)
+        self.assertIn("1.1.1.1 | DNS over HTTPS | 100", dns)
+
+    def test_low_capture_warns(self):
+        path, h = self.make_db()
+        out, warnings = self.run_sections(path, {h + i * 3600: 4_000_000_000 for i in range(5)})
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("recorded 60% of ntopng's WAN bytes", warnings[0])
+
+    def test_capture_check_failure_is_a_note(self):
+        path, h = self.make_db()
+        out, warnings = [], []
+
+        def broken(s, a, b):
+            raise RuntimeError("database unreachable")
+        report.dnsflow_sections(lambda title, h, txt, note=None: out.append("\n".join(txt)), warnings,
+                                Settings(env=dict(ENV)), T - 7 * 86400, T, {}, 9000, db_path=path, wan_source=broken)
+        self.assertIn("Capture check unavailable: database unreachable", out[0])
+        self.assertEqual(warnings, [])
+
+    def test_report_survives_a_missing_database(self):
+        env = dict(ENV, DNSFLOW="yes")
+        with mock.patch.dict(os.environ, {"DNSFLOW_DB": "/nonexistent/dnsflow.sqlite"}):
+            subject, plain, html, _ = report.build(_fresh(), Settings(env=env), datetime.fromtimestamp(time.time(), timezone.utc), [], None, None)
+        self.assertIn("WARNING: The traffic-by-device sections could not be built", plain)
+        self.assertIn("CATEGORIES", plain)
+        self.assertTrue(subject.endswith("(1 warning)"))
+
+    def test_off_by_default(self):
+        _, plain, _, _ = build([])
+        self.assertNotIn("INTERNET USE BY DEVICE", plain)

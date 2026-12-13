@@ -12,6 +12,7 @@ An installer asks about your hardware, network and internet plan, tests your wir
 | Usage totals, usage by app, data cap tracking | A managed switch or router with port mirroring, and a second network connection on the Pi: a USB 3 gigabit Ethernet adapter, or Wi-Fi |
 | Usage by device | The above, wired so the mirror sees your devices (layout B below) |
 | The weekly Pi-hole report | Pi-hole version 6 on your network, on this Pi or another machine |
+| Traffic by device in the Pi-hole report | The mirror between modem and router (layout A), and Pi-hole 6 on this Pi with its log folder on the host |
 
 ## Network layouts
 
@@ -61,6 +62,7 @@ Run each command with `sudo`.
 | `/etc/homewan/secrets.env` | Passwords and tokens, readable by root only |
 | `/etc/homewan/categories.csv` | Optional: your own `domain,category` lines for the Pi-hole report, which override the public lists |
 | `/var/lib/homewan` | The database and service data (the installer lets you pick another drive) |
+| `/var/lib/homewan/dnsflow` | Traffic by device: flow records and the matching database (the installer lets you pick another drive) |
 | `/var/log/homewan/deploy.log` | Full output of the last set-up |
 
 ## FAQ
@@ -87,6 +89,9 @@ The database needs Linux file permissions and a filesystem that survives a power
 
 **What is in the Pi-hole report?**
 A second weekly email, if you run Pi-hole 6 and turn it on in the installer: Pi-hole's health and weekly totals, queries blocked by the blocklists you mark as security threats, a table of every device, new and unnamed devices with the domains they used most, domains each device contacted for the first time, and what kinds of sites the household used. Categories come from the public Block List Project and HaGeZi lists, downloaded weekly. Give devices names in Pi-hole (Local DNS records, or client comments) and the report uses them.
+
+**How does traffic by device work?**
+With the mirror between modem and router, homewan sees all internet traffic but the router hides which device sent it. When Pi-hole runs on the same Pi, homewan records one flow per connection and credits it to the device that looked up the address in Pi-hole. The Pi-hole report then shows internet use per device, with its busiest domains, and how many DNS lookups went to resolvers other than Pi-hole. Traffic that several devices could have made is marked probable; traffic with no matching lookup is listed by address. Turn it on with `sudo homewan reconfigure`; Pi-hole in Docker needs its `/var/log/pihole` folder mapped to a host folder.
 
 **How do I change a setting?**
 Run `sudo homewan reconfigure` and choose to review every setting. Press Enter to keep each answer you want to keep. To answer only questions that are new since your last run, choose the first option instead.

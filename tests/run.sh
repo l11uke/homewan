@@ -386,7 +386,7 @@ sed -i "s#^DNSFLOW_DIR=.*#DNSFLOW_DIR='/media/usb/homewan/dnsflow'#" "$WORK/dnsf
 render_check dnsflow && ok || fail "render failed: $(tail -3 "$WORK/dnsflow/render.out")"
 R="$WORK/dnsflow/etc/rendered"
 compose_ok dnsflow
-in_file "$R/compose.yml" "homewan/flows:local"; in_file "$R/compose.yml" '"pppoes and ip"'
+in_file "$R/compose.yml" "homewan/flows:local"; in_file "$R/compose.yml" '"ip or (pppoes and ip)"'
 in_file "$R/compose.yml" "cap_add: \[NET_ADMIN, NET_RAW, IPC_LOCK\]"
 in_file "$R/compose.yml" "/media/usb/homewan/dnsflow/flows:/flows"; in_file "$R/compose.yml" '"-i", "eth0"'
 in_file "$R/systemd/homewan.service" "RequiresMountsFor=/media/usb/homewan/dnsflow"
@@ -519,13 +519,21 @@ if [[ $EUID -eq 0 ]]; then
     L="$(grep '^run' "$D/calls.log" | tail -1)"
     grep -qE -- "--network host .*-v $D/etc/categories.csv:/etc/homewan/categories.csv:ro .*PIHOLE_PASSWORD=phpw .*SMTP_PASSWORD=apppassword .*homewan/tools:local pihole-report --dry-run" <<<"$L" \
         && ok || fail "docker run arguments wrong: ${L:0:240}"
-    grep -q "INFLUX_TOKEN" <<<"$L" && fail "pihole-report was given a database token" || ok
+    # Traffic by device is on in this site.conf: read-only database, report-read token for the capture check.
+    grep -qE -- "-v $D/flowdata:/dnsflow:ro -e DNSFLOW_DB=/dnsflow/dnsflow.sqlite -e INFLUX_URL=http://127.0.0.1:8086 -e INFLUX_TOKEN_REPORT=tok[0-9]+" <<<"$L" \
+        && ok || fail "dnsflow mounts missing: ${L:0:300}"
+    grep -qE "INFLUX_TOKEN_(DNSFLOW|SPEEDTEST|TELEGRAF)" <<<"$L" && fail "pihole-report was given a write token" || ok
+    sed -i "s/^DNSFLOW=.*/DNSFLOW='no'/" "$D/etc/site.conf"
+    PATH="$ROOT/tests/stubs:$PATH" STUB_STATE="$D/state.json" STUB_LOG="$D/calls.log" HOMEWAN_ETC="$D/etc" \
+        bash "$ROOT/bin/homewan" run pihole-report --dry-run > "$D/pihole.out" 2>&1
+    grep -q "INFLUX_TOKEN" <<<"$(grep '^run' "$D/calls.log" | tail -1)" && fail "pihole-report given a database token with traffic by device off" || ok
+    sed -i "s/^DNSFLOW=.*/DNSFLOW='yes'/" "$D/etc/site.conf"
     sed -i "s/^PIHOLE_REPORT=.*/PIHOLE_REPORT='no'/" "$D/etc/site.conf"
     if PATH="$ROOT/tests/stubs:$PATH" STUB_STATE="$D/state.json" STUB_LOG="$D/calls.log" HOMEWAN_ETC="$D/etc" \
             bash "$ROOT/bin/homewan" run pihole-report > "$D/pihole2.out" 2>&1; then fail "ran with the report off"
     else grep -q "Pi-hole report is off" "$D/pihole2.out" && ok || fail "no message: $(cat "$D/pihole2.out")"; fi
 else
-    ok; ok; ok; ok
+    ok; ok; ok; ok; ok; ok
 fi
 
 echo "homewan run dnsflow uses host networking, the two folders, the dnsflow token and the Pi-hole password"

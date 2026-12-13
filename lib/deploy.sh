@@ -42,7 +42,8 @@ derive_values() {
     # mounted, so homewan.service (RequiresMountsFor) starts them instead.
     [[ "$(mount_of "${CONF[DATA_DIR]}")" != / ]] && restart=no
     if dnsflow_on && [[ "$(mount_of "${CONF[DNSFLOW_DIR]}")" != / ]]; then restart=no; fi
-    local filter=ip; [[ "${CONF[WAN_ENCAP]:-none}" == pppoe ]] && filter="pppoes and ip"
+    # Plain IP and PPPoE frames both, whatever the mirror test guessed (WAN_ENCAP).
+    local filter="ip or (pppoes and ip)"
     local retention=""; [[ "${CONF[RETENTION_DAYS]:-0}" != 0 ]] && retention="${CONF[RETENTION_DAYS]}d"
     IFS=',' read -ra _m <<<"${CONF[DISK_MOUNTS]:-/}"
     for m in "${_m[@]}"; do [[ -n "$m" ]] && mounts+=("\"$m\""); done
@@ -331,6 +332,7 @@ step_times_load() {
 
 step_times_save() {
     local k
+    for k in "${!STEP_LAST[@]}"; do [[ -v "STEP_THIS[$k]" ]] || STEP_THIS["$k"]="${STEP_LAST[$k]}"; done
     { for k in "${!STEP_THIS[@]}"; do printf '%s\t%s\n' "$k" "${STEP_THIS[$k]}"; done; } > "$STEP_TIMES" 2>/dev/null || true
 }
 
@@ -380,8 +382,16 @@ deploy() {
     if [[ -w "$HOMEWAN_LOG_DIR" ]]; then exec 3>>"$HOMEWAN_LOG_DIR/deploy.log"; else exec 3>/dev/null; fi
     STEP_N=0
     step_times_load
+    # A run that builds images takes far longer than one that does not; each has its own expected total.
+    local need_build=no
+    if [[ "$build" == --build ]] || ! docker image inspect homewan/tools:local >/dev/null 2>&1 \
+        || { feature capture && ! docker image inspect homewan/ntopng:local >/dev/null 2>&1; } \
+        || { dnsflow_on && ! docker image inspect homewan/flows:local >/dev/null 2>&1; }; then
+        need_build=yes
+    fi
+    local total_key="__total_build_${need_build}__"
     printf '\nSetting up homewan at %s' "$(date +%H:%M:%S)" >&2
-    [[ -v "STEP_LAST[__total__]" ]] && printf ', expected to take about %s' "$(dur "${STEP_LAST[__total__]}")" >&2
+    [[ -v "STEP_LAST[$total_key]" ]] && printf ', expected to take about %s' "$(dur "${STEP_LAST[$total_key]}")" >&2
     printf '. Full detail goes to %s/deploy.log\n' "$HOMEWAN_LOG_DIR" >&2
 
     step "Checking Docker"; ensure_docker
@@ -390,9 +400,7 @@ deploy() {
     render_all || fail "could not render configuration files"
     step "Configuring the network ports"; configure_capture_port; configure_rps
 
-    if [[ "$build" == --build ]] || ! docker image inspect homewan/tools:local >/dev/null 2>&1 \
-        || { feature capture && ! docker image inspect homewan/ntopng:local >/dev/null 2>&1; } \
-        || { dnsflow_on && ! docker image inspect homewan/flows:local >/dev/null 2>&1; }; then
+    if [[ "$need_build" == yes ]]; then
         step "Downloading images (InfluxDB, Telegraf$(feature capture && printf ', Redis')$(feature grafana && printf ', Grafana'))"
         run_logged hw_compose --progress plain pull --ignore-buildable || fail "could not download images"
         step "Building homewan's own images$(feature capture && printf ' (ntopng takes longest on a Pi)')"
@@ -414,7 +422,7 @@ deploy() {
     run_quiet hw_compose restart telegraf
     step "Installing timers"; install_units
     step_finish
-    STEP_THIS[__total__]=$(( $(date +%s) - t0 ))
+    STEP_THIS[$total_key]=$(( $(date +%s) - t0 ))
     step_times_save
-    printf '\nSet-up took %s.\n' "$(dur "${STEP_THIS[__total__]}")" >&2
+    printf '\nSet-up took %s.\n' "$(dur "${STEP_THIS[$total_key]}")" >&2
 }

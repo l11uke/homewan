@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Traffic by device: report fixes (homewan-026)
+
+- The capture check failed with "'Pandas' object has no attribute '_time'": rows are now read by column name.
+- Pi-hole's share of lookups covers the same hours as the outside lookups (from the first hour matching has data this week) and shows one decimal place.
+- Volumes under 500 bytes show as "<1 KB".
+- The doctor packet-spreading test no longer fails now and then: it reads the command's output once.
+
 ### Traffic by device, part 3: report sections (homewan-025)
 
 - The Pi-hole report gains section 7, internet use by device (attributed and probable volume per device with its top domains, unattributed volume with the top addresses, and a capture check against ntopng's WAN bytes), and section 8, DNS outside Pi-hole (Pi-hole's share of lookups, and lookups per outside resolver). A failure in either section leaves the rest of the report intact and adds a warning. SPEC 8.8.5.

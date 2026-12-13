@@ -494,9 +494,12 @@ rps_out() {
         rps_check; echo "failed=$VERIFY_FAILED"' _ "$ROOT"
 }
 printf 'f\n' > "$R2/eth1/queues/rx-0/rps_cpus"; printf '0000000f\n' > "$R2/eth0/queues/rx-0/rps_cpus"
-[[ "$(rps_out | grep -c '^  OK')" == 2 ]] && rps_out | grep -q failed=0 && ok || fail "RPS set but doctor disagrees: $(rps_out)"
+# Output is captured once: piping into grep -q can end the producer early (SIGPIPE), which made this flaky.
+o="$(rps_out)"
+[[ "$(grep -c '^  OK' <<<"$o")" == 2 ]] && grep -q failed=0 <<<"$o" && ok || fail "RPS set but doctor disagrees: $o"
 printf '0\n' > "$R2/eth0/queues/rx-0/rps_cpus"
-rps_out | grep -q "FAIL  eth0 handles packets on one core" && rps_out | grep -q failed=1 && ok || fail "RPS off not reported: $(rps_out)"
+o="$(rps_out)"
+grep -q "FAIL  eth0 handles packets on one core" <<<"$o" && grep -q failed=1 <<<"$o" && ok || fail "RPS off not reported: $o"
 
 echo "homewan report --dry-run runs the report job with the report token, mail password and state folder"
 CASE=report_cmd

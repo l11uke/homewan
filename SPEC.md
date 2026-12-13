@@ -602,7 +602,7 @@ Two sections at the end of the Pi-hole report, read from `dnsflow.sqlite`, which
 | # | Section | Content |
 |---|---|---|
 | 7 | Internet use by device | Total internet use this week. Per device, busiest first: attributed GB, probable GB, and its top 5 base domains by bytes. Unattributed GB, with the top 10 remote addresses and the base domain last seen for each, if any. Shares of attributed, probable and unattributed bytes. A note that attribution comes from DNS lookups, and that probable means several devices looked up the same name. |
-| 8 | DNS outside Pi-hole | Lookups per resolver this week, and Pi-hole's share of all lookups. A note that one resolver with a steady rate around the clock usually means the router's own connection checks, and that the mirror cannot tell which device sent the rest. |
+| 8 | DNS outside Pi-hole | Lookups per resolver this week, and Pi-hole's share of all lookups over the same hours (from the first hour this week with matching data). A note that one resolver with a steady rate around the clock usually means the router's own connection checks, and that the mirror cannot tell which device sent the rest. |
 
 Devices are named as in section 8.7.2. Volumes use decimal gigabytes, as in the weekly report.
 

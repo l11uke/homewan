@@ -360,7 +360,8 @@ def build(ph, s, now, history, cache_dir=None, overrides=None):
         names = dict(comment_names)
         names.update({d.ip: label(d, comment_names) for d in devs})
         try:
-            dnsflow_sections(section, warnings, s, start.timestamp(), end.timestamp(), names, q_now)
+            dnsflow_sections(section, warnings, s, start.timestamp(), end.timestamp(), names,
+                             lambda a, b: ph.db_summary(a, b).get("sum_queries", 0))
         except Exception as e:  # noqa: BLE001 - any failure is reported, never fatal
             warnings.append(f"The traffic-by-device sections could not be built: {e}")
 
@@ -380,15 +381,19 @@ def wan_hourly(s, start, end):
         df = src.wan_hourly(datetime.fromtimestamp(start, timezone.utc), datetime.fromtimestamp(end, timezone.utc))
     finally:
         src.close()
-    return {int(r._time.timestamp()) - 3600: float(r._value or 0) for r in df.itertuples()}
+    # Column access by name: itertuples() renames columns that start with an underscore.
+    return {int(t.timestamp()) - 3600: float(v or 0) for t, v in zip(df["_time"], df["_value"])}
 
 
-def dnsflow_sections(section, warnings, s, start, end, names, pihole_queries, db_path=None, wan_source=wan_hourly):
+def dnsflow_sections(section, warnings, s, start, end, names, pihole_count, db_path=None, wan_source=wan_hourly):
+    """pihole_count(start, end): Pi-hole's client queries in that span, so its share covers the
+    same hours as the outside lookups."""
     from ..dnsflow import report as dr
     db = dr.open_ro(db_path or os.environ.get("DNSFLOW_DB", "/dnsflow/dnsflow.sqlite"))
     try:
         u = dr.usage_section(db, start, end, names, base_domain)
-        o = dr.outside_section(db, start, end, pihole_queries)
+        since = dr.first_hour(db, start)
+        o = dr.outside_section(db, start, end, pihole_count(since, end) if since is not None else 0)
     finally:
         db.close()
 
@@ -430,7 +435,8 @@ def dnsflow_sections(section, warnings, s, start, end, names, pihole_queries, db
     if o["pihole_share"] is None:
         section(title, "", [], "No lookups recorded this week.")
         return
-    lead = (f"Pi-hole answered {o['pihole_share']:.0%} of lookups this week; "
+    span = "this week" if since <= start + 3600 else f"since {datetime.fromtimestamp(since, s.tz):%-d %b %H:%M}"
+    lead = (f"Pi-hole answered {o['pihole_share']:.1%} of lookups {span}; "
             f"{o['outside']:,} went to other resolvers.")
     hdr = ["Resolver", "Kind", "Lookups"]
     rows = [(r, k, f"{n:,}") for r, k, n in o["rows"]]

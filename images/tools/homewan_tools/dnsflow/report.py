@@ -19,6 +19,8 @@ def size(b):
         return f"{b / 1e9:.1f} GB"
     if b >= 1e6:
         return f"{b / 1e6:.0f} MB"
+    if b < 500:
+        return "<1 KB"
     return f"{b / 1e3:.0f} KB"
 
 
@@ -67,6 +69,13 @@ def completeness(flow_hourly, wan_hourly):
     if len(hours) < 3 or not wan:
         return None, len(hours)
     return sum(flow_hourly[h] for h in hours) / wan, len(hours)
+
+
+def first_hour(db, start):
+    """The first hour this week with matched traffic or outside lookups, or None."""
+    row = db.execute("SELECT MIN(h) FROM (SELECT MIN(hour) AS h FROM usage WHERE hour >= ? "
+                     "UNION ALL SELECT MIN(hour) FROM outside WHERE hour >= ?)", (int(start), int(start))).fetchone()
+    return row[0]
 
 
 def outside_section(db, start, end, pihole_queries):

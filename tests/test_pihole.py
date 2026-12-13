@@ -387,6 +387,10 @@ if __name__ == "__main__":
 class DnsflowSectionTests(unittest.TestCase):
     """Report sections 7 and 8 (SPEC 8.8.5), from a small dnsflow database."""
 
+    def count(self, a, b):
+        self.counted = (a, b)
+        return 9000
+
     def make_db(self):
         from homewan_tools.dnsflow import store
         d = tempfile.mkdtemp()
@@ -407,8 +411,8 @@ class DnsflowSectionTests(unittest.TestCase):
     def run_sections(self, path, wan):
         out, warnings = [], []
         report.dnsflow_sections(lambda title, h, txt, note=None: out.append((title, h, "\n".join(txt), note)),
-                                warnings, Settings(env=dict(ENV)), T - 7 * 86400, T, {"10.0.0.10": "leah-pc"}, 9000,
-                                db_path=path, wan_source=lambda s, a, b: wan)
+                                warnings, Settings(env=dict(ENV)), T - 7 * 86400, T, {"10.0.0.10": "leah-pc"},
+                                self.count, db_path=path, wan_source=lambda s, a, b: wan)
         return out, warnings
 
     def test_sections(self):
@@ -424,7 +428,8 @@ class DnsflowSectionTests(unittest.TestCase):
         self.assertIn("Capture check: the flow records hold 100.0% of ntopng's WAN bytes over 3 hours.", use)
         self.assertEqual(warnings, [])
         dns = out[1][2]
-        self.assertIn("Pi-hole answered 90% of lookups this week; 1,000 went to other resolvers.", dns)
+        self.assertIn("Pi-hole answered 90.0% of lookups since 30 Nov 12:00; 1,000 went to other resolvers.", dns)
+        self.assertEqual(self.counted, (h, T))        # Pi-hole counted over the same hours
         self.assertIn("8.8.8.8 | DNS | 900", dns)
         self.assertIn("1.1.1.1 | DNS over HTTPS | 100", dns)
 
@@ -441,7 +446,7 @@ class DnsflowSectionTests(unittest.TestCase):
         def broken(s, a, b):
             raise RuntimeError("database unreachable")
         report.dnsflow_sections(lambda title, h, txt, note=None: out.append("\n".join(txt)), warnings,
-                                Settings(env=dict(ENV)), T - 7 * 86400, T, {}, 9000, db_path=path, wan_source=broken)
+                                Settings(env=dict(ENV)), T - 7 * 86400, T, {}, self.count, db_path=path, wan_source=broken)
         self.assertIn("Capture check unavailable: database unreachable", out[0])
         self.assertEqual(warnings, [])
 
@@ -456,3 +461,26 @@ class DnsflowSectionTests(unittest.TestCase):
     def test_off_by_default(self):
         _, plain, _, _ = build([])
         self.assertNotIn("INTERNET USE BY DEVICE", plain)
+
+
+class WanHourlyTests(unittest.TestCase):
+    def test_reads_underscore_columns(self):
+        import pandas as pd
+        df = pd.DataFrame({"_time": [pd.Timestamp("2026-11-30T09:00:00Z")], "_value": [123.0]})
+
+        class FakeSource:
+            def __init__(self, s):
+                pass
+
+            def wan_hourly(self, a, b):
+                return df
+
+            def close(self):
+                pass
+        with mock.patch("homewan_tools.report.queries.Source", FakeSource):
+            got = report.wan_hourly(Settings(env=dict(ENV)), T - 3600, T)
+        self.assertEqual(got, {int(pd.Timestamp("2026-11-30T08:00:00Z").timestamp()): 123.0})
+
+    def test_size(self):
+        from homewan_tools.dnsflow.report import size
+        self.assertEqual([size(0), size(80), size(4_000), size(5e6), size(1.25e9)], ["-", "<1 KB", "4 KB", "5 MB", "1.2 GB"])
